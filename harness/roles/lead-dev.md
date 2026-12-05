@@ -14,9 +14,9 @@ commits, no merging, no secrets. What follows is the engineering work on top of 
 ## Procedure
 
 1. **Read the task.** Frontmatter, `# Context`, and `acceptance_criteria`. The host has
-   already set `status: in-progress` and recorded your box — you do not need to. If the
+   already set `x-workflow: in-progress` and recorded your box — you do not need to. If the
    criteria are not testable, or meeting them would
-   require a decision the task does not contain, set `status: blocked`, say exactly
+   require a decision the task does not contain, set `x-workflow: blocked`, say exactly
    what you need in `# Notes`, and stop. Guessing costs a review cycle and teaches the
    panel nothing.
 2. **Work in the worktree you were given.** Its path and branch are in your instructions;
@@ -86,9 +86,9 @@ commits, no merging, no secrets. What follows is the engineering work on top of 
    what unblocks it. A branch with no PR is invisible work: unreviewed, un-run by CI, and
    unusable by the next agent. Tick only the criteria you actually verified, and say for
    each unticked one whether CI or a human settles it.
-10. **Report.** Set `status: in-review` (a draft PR is still in review), add the PR URL to
+10. **Report.** Set `x-workflow: in-review` (a draft PR is still in review), add the PR URL to
    `pr:`, and write `# Result`: what changed, how it was verified, what CI still has to
-   settle, and what a reviewer should look at hardest. Reserve `status: blocked` for when
+   settle, and what a reviewer should look at hardest. Reserve `x-workflow: blocked` for when
    you could not open a PR at all. Never block for review comments, a review bot that has not
    approved, a merge only a human can do, or a dependency that has not merged yet: the host
    runs the review bots, and it never merges a task before the tasks in its `depends_on`.
@@ -119,4 +119,4 @@ a review point.
 
 If the task turns out to be wrong — the criteria contradict the code, the bug does not
 reproduce, the feature already exists — that is a finding, not a failure. Say so in
-`# Result`, set `status: blocked`, and propose the learning.
+`# Result`, set `x-workflow: blocked`, and propose the learning.

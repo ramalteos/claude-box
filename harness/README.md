@@ -21,7 +21,7 @@ the `light` tier, which rejects the flag.
 
 The roles, the document schema and the panel template ship in this repo
 (`harness/roles/`, `harness/template/`). The document protocol is compatible with an
-[ai-bridge](https://github.com/alteos-gmbh/claude-code-setup) instance: same frontmatter,
+[ai-bridge](https://github.com/alteos-gmbh/claude-code-setup) instance (after `claude-box harness migrate-okf`): same frontmatter,
 statuses and human gates, so an existing instance works as a panel unchanged.
 
 ## Commands
@@ -78,11 +78,20 @@ with a team.
 | `_panel` | your data: objectives, projects, tasks, knowledge | you; it is the work |
 | a target repo | the product code the agents change | already yours |
 
-A panel is an [OKF v0.1](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
-knowledge bundle. Three spec rules the harness holds you to: `index.md` files carry no
-frontmatter (only the bundle root, and only `okf_version`), cross-links are
-bundle-relative and start with `/`, and unknown types and fields are tolerated, which is
-why the task lifecycle can be richer than OKF's `todo`/`in_progress`/`done`.
+A panel is an [OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format)
+knowledge bundle, read and written through one strict reader, `harness/okf.py`. The rules the
+harness holds you to:
+- frontmatter is YAML 1.2;
+- `status` is OKF lifecycle (`draft` | `stable` | `deprecated`), derived by the host, and the
+  board column is `x-workflow`;
+- `generated` records who made a document's content;
+- `index.md` and `log.md` carry no frontmatter (only the bundle-root `index.md`, with
+  `okf_version: "0.3"`);
+- cross-links are bundle-relative.
+
+An older panel, including an ai-bridge or loopd one, is refused until you run
+`claude-box harness migrate-okf <panel>`. It backs up first, has a `--dry-run`, and is safe to
+run twice.
 
 ## One request, driven to completion
 

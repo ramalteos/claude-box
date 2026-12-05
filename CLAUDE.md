@@ -14,8 +14,9 @@ On top of that sits the **harness** (`harness/`): role agents — `project-manag
 `architect`, `lead-dev`, `qa-reviewer`, `devops`, `cataloguer` — each running in its own
 box, under a real cross-session lock, with reviewed memory and a localhost dashboard. The roles,
 schema and panel template ship IN THIS REPO (`harness/roles/`, `harness/template/`);
-`claude-box harness init <dir>` stamps a panel. The document protocol is deliberately
-compatible with an ai-bridge instance, which can be used as a panel unmodified. The
+`claude-box harness init <dir>` stamps a panel. A panel follows OKF v0.3 (the board column is
+`x-workflow`, `status` is lifecycle, `harness/okf.py` is the one reader); an ai-bridge or loopd
+panel needs `claude-box harness migrate-okf` first. The
 harness reference is `harness/README.md`; the runner reference is `README.md`.
 
 The repos root is `$CLAUDE_BOX_ROOT`, default `~/Documents/GitHub`, mounted at the

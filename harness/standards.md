@@ -137,7 +137,7 @@ reviews it, CI never runs it, and the next agent cannot build on it.
   what is unmet, why it cannot be met here, and precisely what unblocks it. Then set the
   task `in-review` and record the PR URL.
 - If the change does not build or its unit tests fail, that is not a draft — fix it, or if
-  the task itself is wrong, set `status: blocked` with the reason and open no PR.
+  the task itself is wrong, set `x-workflow: blocked` with the reason and open no PR.
 - Never open a PR that presents unmet criteria as met. The draft flag plus the
   `## Blocked on` section is how you stay honest and still hand the work over.
 - Do not merge, and do not mark a draft ready for review yourself — a human or CI clears

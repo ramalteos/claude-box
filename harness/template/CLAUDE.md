@@ -82,11 +82,11 @@ tasks in the same repo at the same time.
 9. **Never merge**, and never promote a task to `ready`.
 10. **No secrets, no customer PII** in any document, commit, PR body or knowledge doc.
    If you need a value that looks like a credential, reference where it lives instead.
-11. **Report in the task document**: set `status`, fill `# Result` with what changed,
+11. **Report in the task document**: set `x-workflow`, fill `# Result` with what changed,
    how you verified it, and the PR link. Then stop. Your final message is read by a
    machine — state what happened and what it means for the task's state.
 12. **Blocked is a real answer.** If the acceptance criteria cannot be met, or the task
-    is ambiguous enough that guessing would waste a review cycle, set `status: blocked`,
+    is ambiguous enough that guessing would waste a review cycle, set `x-workflow: blocked`,
     say precisely what you need in `# Notes`, and stop. Do not redefine the task.
 
 ## Code standards

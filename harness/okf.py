@@ -606,6 +606,18 @@ def migrate(root: str, dry_run: bool, date: str) -> list:
         finally:
             if os.path.exists(tmp):
                 os.remove(tmp)
+    # The panel's own CLAUDE.md is not a bundle document, but agents read it: its two
+    # references to the board column move with everything else. Nothing else in it changes.
+    claude = os.path.join(root, "CLAUDE.md")
+    if os.path.isfile(claude):
+        text = _text(claude)
+        new = (text.replace("set `status`, fill", "set `x-workflow`, fill")
+                   .replace("`status: blocked`", "`x-workflow: blocked`"))
+        if new != text:
+            changed.append(("CLAUDE.md", ["board column references now say x-workflow"]))
+            if not dry_run:
+                with open(claude, "w", encoding="utf-8") as fh:
+                    fh.write(new)
     if changed and not dry_run:
         add_log_entry(os.path.join(root, "log.md"),
                       f"**Update**: Migrated the panel to OKF v0.3 ({len(changed)} files): the board "

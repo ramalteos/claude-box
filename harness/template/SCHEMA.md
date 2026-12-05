@@ -1,27 +1,47 @@
 # Schema — documents and the task lifecycle
 
-This control panel is an **OKF v0.1 knowledge bundle**: a directory tree of markdown
-files with YAML frontmatter and markdown links, readable by humans, parseable by
-agents, diffable in git. The harness reads these documents, role agents write them,
-and the lifecycle below is the contract between the two.
+This control panel is an **[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format)
+knowledge bundle**: a directory tree of markdown files with YAML frontmatter and markdown
+links, readable by humans, parseable by agents, diffable in git. The harness reads these
+documents through one strict reader (`harness/okf.py`), role agents write them, and the
+lifecycle below is the contract between the two. An ai-bridge or loopd panel needs
+`claude-box harness migrate-okf` before the harness reads it.
 
-It is also compatible with an
-[ai-bridge](https://github.com/alteos-gmbh/claude-code-setup) instance — same
-frontmatter fields, same statuses, same two human gates — so an existing instance can
-be used as a panel unmodified.
+## OKF rules that are easy to get wrong
 
-## Three OKF rules that are easy to get wrong
+1. **Frontmatter is YAML 1.2.** Quote a value that contains `: `, starts with a backtick,
+   `@`, `%`, `*` or a bracket, or looks like a number (`okf_version: "0.3"`). The host quotes
+   what it can repair and reports what it cannot.
+2. **`status` is OKF lifecycle, the board column is `x-workflow`.** You write `x-workflow`;
+   the host derives `status` from it. Never write a board value into `status`.
+3. **`index.md` and `log.md` carry no frontmatter**, except the bundle-root `index.md`, which
+   declares `okf_version: "0.3"`, a `title` and a `description`. `log.md` entries sit under
+   `## YYYY-MM-DD` headings, newest date first.
+4. **Cross-links are bundle-relative and start with `/`** — `/services/policy/overview.md`,
+   `/projects/<slug>/tasks/<id>.md`. They survive file moves and become edges in a graph view.
+5. **Unknown types and fields are tolerated.** Add fields freely; consumers ignore what they
+   do not understand.
 
-1. **`index.md` files carry NO frontmatter.** They are directory listings: a
-   `# Heading`, then `* [Title](/path/to/doc.md) - one-line description`. The only
-   exception is the bundle-root `index.md`, which may declare `okf_version: "0.1"`.
-2. **Cross-links are bundle-relative and start with `/`** — `/services/policy/overview.md`,
-   `/projects/<slug>/tasks/<id>.md`. They survive file moves, and they are what a graph
-   view turns into edges. The harness accepts both spellings in a dispatch intent's
-   `task` field and normalises the leading slash away.
-3. **Unknown types and fields are tolerated.** Add fields freely; consumers ignore what
-   they do not understand. That is why the lifecycle below can be richer than OKF's own
-   `todo`/`in_progress`/`done` without breaking anything.
+### Lifecycle (`status`), derived by the host from `x-workflow`
+
+| Document | `x-workflow` | `status` |
+| --- | --- | --- |
+| Task | `draft` `ready` `in-progress` `in-review` `blocked` `done` `cancelled` | `done` → `stable`, `cancelled` → `deprecated`, otherwise `draft` |
+| Project | `active` `paused` `done` | `stable` |
+| Objective | `active` `met` `abandoned` | `abandoned` → `deprecated`, otherwise `stable` |
+| Knowledge | — | written directly: `draft` (a stub), `stable` (documented), `deprecated` (superseded, with `superseded_by: <path>`) |
+
+### Provenance (`generated`), stamped by the host
+
+`generated: { by: <actor>, at: "<RFC 3339>" }` records who made the current content. Actors:
+`<role>/<model>` for a box (`lead-dev/opus`), `human:<login>` for you, `process:claude-box` for
+the host. A box is stamped for the documents it owns or creates, you for your answers and
+dashboard actions. Host bookkeeping (`box`, `started_at`) does not move it.
+
+### Outside the bundle
+
+`_wt/` (product-repo worktrees), `CLAUDE.md`, `SCHEMA.md`, `DASHBOARD.md` and anything whose
+name starts with `.` are not part of the bundle. `okf.py check` and other OKF consumers skip them.
 
 ## type: Project — `/projects/<slug>/project.md`
 
@@ -31,11 +51,12 @@ type: Project
 title: <what shipping this achieves>
 description: <one line>
 kind: build | research          # build ships code; research produces documents
-status: active | paused | done
+x-workflow: active | paused | done
+status: stable                  # derived by the host (see Lifecycle)
 target_repo: <org>/<repo>       # build only; the default for this project's tasks
 jira_epic:                      # the epic tracking this project, e.g. DPT-1200
 objective: /objectives/<slug>.md  # why this project exists and how we will know it worked
-timestamp: <ISO 8601>
+generated: { by: <actor>, at: "<RFC 3339>" }   # stamped by the host
 ---
 ```
 
@@ -46,9 +67,10 @@ Body: `# Context` (why this exists, what "done" looks like).
 ```yaml
 ---
 type: Objective
-status: active | met | abandoned
+x-workflow: active | met | abandoned
+status: stable                  # derived by the host (see Lifecycle)
 projects: [ "/projects/<slug>/index.md" ]
-timestamp: <ISO 8601>
+generated: { by: <actor>, at: "<RFC 3339>" }   # stamped by the host
 ---
 ```
 
@@ -56,7 +78,7 @@ Body, ten lines at most: the goal in one line, **Why now** (what it costs us tod
 when** (two to four checkable statements — a number, a behaviour, a gate that passes), and
 **Not doing** (the neighbouring work someone would otherwise assume is included).
 
-The project-manager writes it when it drafts a project and keeps it current; `status: met` is a
+The project-manager writes it when it drafts a project and keeps it current; `x-workflow: met` is a
 claim about the world, so it cites what proves each "done when" statement. A project without an
 objective is work whose value nobody stated.
 
@@ -68,7 +90,8 @@ type: Task
 title: <imperative summary>
 description: <one line>
 kind: build | research          # inherits the project's kind when omitted
-status: draft                   # see the lifecycle below
+x-workflow: draft               # the board column; see the lifecycle below
+status: draft                   # OKF lifecycle, derived by the host
 assignee:                       # role slug, set by the project-manager on dispatch
 model:                          # optional: a tier (light|standard|deep) or a model alias
 target_repo: <org>/<repo>       # inherits the project's when omitted
@@ -89,7 +112,7 @@ box:                            # the box working this task right now — writte
 started_at:                     # when that box started — written by the HOST
 blocked_reason:                 # one line, when the host can see why
 jira:                           # the issue tracking this task, e.g. DPT-1234
-timestamp: <ISO 8601>
+generated: { by: <actor>, at: "<RFC 3339>" }   # stamped by the host
 ---
 ```
 
@@ -139,10 +162,9 @@ draft ──│ YOU promote │──► ready ──► in-progress ⇄ in-revi
 | `cancelled` | Abandoned or superseded. Terminal. | you, project-manager |
 | `done` | Every PR on the task is merged. | project-manager reflecting reality, or you — `harness done <task>`, or the dashboard's **mark done** button. Yours from any state: the command never refuses on status, and records in `# Notes` what every PR on the task actually was at that moment, merged or not |
 
-**Mapping to OKF's own task statuses**, for anything that reads the bundle generically:
-`draft`/`ready` → `todo`, `in-progress`/`in-review`/`blocked` → `in_progress`,
-`done`/`cancelled` → `done`. The extra states exist to hold the two human gates, which
-OKF has no concept of.
+These are `x-workflow` values. OKF's own `status` is derived from them by the host (see
+Lifecycle at the top): `done` → `stable`, `cancelled` → `deprecated`, every other state
+`draft`.
 
 ### Who writes a status
 
@@ -239,9 +261,10 @@ title: Policy Service
 description: One line, shown in the index listing.
 resource: services-monorepo/services/policy    # canonical repo path or URI
 tags: [service]
-status: stub             # concepts: stub | documented   (findings: current | superseded)
+status: draft            # OKF lifecycle: draft (a stub) | stable (documented) | deprecated
+superseded_by:           # with status: deprecated, the path of the replacement
 source: /projects/<slug>/tasks/<id>.md         # what produced this
-timestamp: <ISO 8601>
+generated: { by: <actor>, at: "<RFC 3339>" }   # stamped by the host
 ---
 ```
 

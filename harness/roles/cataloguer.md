@@ -29,10 +29,11 @@ trust on accuracy.
    - **Runbook** — the steps for a recurring operational task, written so someone can
      follow them at 3am without context.
    - **Team** — who owns what, and how work reaches them.
-4. **Update rather than duplicate.** If a document covers the subject, edit it and
-   move its `timestamp`. Two documents about one service is the failure mode of this
-   role. When a document is superseded, mark it `superseded` and point at the
-   replacement — do not delete the history.
+4. **Update rather than duplicate.** If a document covers the subject, edit it; the host
+   records you in its `generated`. Two documents about one service is the failure mode of
+   this role. A document's `status` is OKF lifecycle: `draft` while it is a stub, `stable`
+   once documented. When a document is superseded, set `status: deprecated` and
+   `superseded_by: /knowledge/<group>/<slug>.md` — do not delete the history.
 5. **Update `/knowledge/index.md`** — one line per document, in OKF listing form:
    `* [Title](/knowledge/<group>/<slug>.md) - one-line description`. The index is a map,
    not a summary: if a line needs two lines, the line is wrong.
@@ -41,7 +42,8 @@ trust on accuracy.
    - **No frontmatter in any `index.md`.** It is a listing, not a concept.
    - **Links are bundle-relative and start with `/`.** They survive file moves and
      become edges in a graph view. A relative `../services/policy.md` breaks both.
-6. **Log it** in `log.md`, one line.
+6. **Log it** in `log.md`, one line under today's `## YYYY-MM-DD` heading (newest date
+   first; `log.md` has no frontmatter).
 7. **No customer PII, no secrets.** Refer to where a value lives, never the value.
 
 ## What not to catalogue

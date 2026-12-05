@@ -44,6 +44,7 @@ EOF
   printf -- '---\nname: legacy\nmetadata:\n  type: finding\n  repo: r\n---\nlegacy body\n' > "$INST/knowledge/findings/legacy.md"
   printf -- '---\nname: m\ndescription: a: b\n---\nmemory body\n' > "$INST/memory/repos/demo-repo/m.md"
   printf -- '---\ntitle: log\n---\n# Activity log\n\n## 2026-12-01\n\n* old entry\n' > "$INST/log.md"
+  printf '11. **Report in the task document**: set `status`, fill it.\n12. If stuck, set `status: blocked`.\nMy own note.\n' > "$INST/CLAUDE.md"
 }
 field() { python3 "$REPO_DIR/harness/okf.py" get "$1" "$2" 2>/dev/null; }
 
@@ -84,6 +85,9 @@ assert_contains "its entries stay under their date" "$(cat "$INST/log.md")" "## 
 assert_contains "and the migration is logged" "$(cat "$INST/log.md")" "OKF v0.3"
 assert_ok "a backup was written first" bash -c 'ls "$1"/harness/*/okf-migrate-backup-*.tgz >/dev/null 2>&1' _ "$CLAUDE_BOX_STATE"
 assert_contains "the run ends with the bundle check" "$out" "check"
+assert_contains "the panel's CLAUDE.md tells agents to set x-workflow" "$(cat "$INST/CLAUDE.md")" 'set `x-workflow`, fill'
+assert_contains "including for a block" "$(cat "$INST/CLAUDE.md")" '`x-workflow: blocked`'
+assert_contains "and keeps everything else" "$(cat "$INST/CLAUDE.md")" "My own note."
 
 # --- idempotent -------------------------------------------------------------------
 snapshot="$(cd "$INST" && find . -name '*.md' -not -path './.harness/*' | sort | xargs cat)"

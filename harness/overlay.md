@@ -65,6 +65,6 @@ off the code just as easily.
 
 ## Reporting
 
-Follow your instance's conventions for the task document: set `status`, write the
+Follow your instance's conventions for the task document: set `x-workflow`, write the
 `# Result` section, link real artifacts. Your final message is read by a machine, not
 a person — keep it to what happened and what it means for the task's state.

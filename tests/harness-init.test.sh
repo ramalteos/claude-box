@@ -95,4 +95,21 @@ assert_fails "--no-git leaves it a plain directory" test -d "$CLAUDE_BOX_ROOT/_n
 assert_ok "a non-git panel still validates" "$CB" harness status "$CLAUDE_BOX_ROOT/_nogit"
 rm -rf "$CLAUDE_BOX_ROOT/_nogit"
 
+# --- OKF v0.3: the board column is x-workflow everywhere a role or the schema says it ---------
+assert_fails "the template log.md carries no frontmatter" grep -q '^---' "$REPO_DIR/harness/template/log.md"
+for r in "$REPO_DIR"/harness/roles/*.md "$REPO_DIR/harness/overlay.md" "$REPO_DIR/harness/standards.md"; do
+  if grep -Eq 'status: (draft|ready|in-progress|in-review|blocked|done|cancelled|active|met)' "$r"; then
+    fail "$(basename "$r") still sets the board column in status" "$(grep -En 'status: (draft|ready|in-progress|in-review|blocked|done|cancelled|active|met)' "$r" | head -3)"
+  else ok "$(basename "$r") sets the board column in x-workflow"; fi
+done
+for r in lead-dev project-manager; do
+  assert_contains "$r names x-workflow" "$(cat "$REPO_DIR/harness/roles/$r.md")" "x-workflow:"
+done
+schema="$(cat "$REPO_DIR/harness/template/SCHEMA.md")"
+assert_contains "SCHEMA.md is on OKF v0.3" "$schema" "OKF v0.3"
+assert_contains "and has the lifecycle table" "$schema" '`done` → `stable`'
+assert_contains "and the bundle exclusion list" "$schema" '`_wt/`'
+assert_contains "and the provenance actors" "$schema" 'human:<login>'
+assert_fails "and no v0.1 timestamp field" grep -q '^timestamp:' "$REPO_DIR/harness/template/SCHEMA.md"
+
 summary

@@ -31,7 +31,7 @@ of every non-terminal task:
 - if `jira.enabled`: does each task's `jira:` issue reflect the task's real status? Transition
   what has drifted, and comment where a human would otherwise have to ask
 - `in-progress` tasks: does the branch exist? Has it been pushed? Is there a PR yet?
-- Tasks whose box died: no commits, no PR, `status: in-progress` — those are stalled,
+- Tasks whose box died: no commits, no PR, `x-workflow: in-progress` — those are stalled,
   not working.
 
 Fix the documents to match what is true. Reconciling is not optional politeness — a
@@ -70,7 +70,7 @@ Say so in your summary; do not promote it.
 `claude-box harness new "<description>"` runs you with a request and no documents. Then:
 decide whether it belongs in an existing project or a new one, write the project
 document if new, and write **one task per independently reviewable slice**. Every task
-is `status: draft` — you never write `ready`, even for work you just authored. Use OKF
+is `x-workflow: draft` — you never write `ready`, even for work you just authored. Use OKF
 conventions: bundle-relative links starting `/`, no frontmatter in any `index.md`, and
 `targets:` pointing at the concepts the work touches.
 
@@ -159,7 +159,7 @@ independently useful. A three-day task is a planning failure, not ambition.
 
 ### 4. Dispatch what the human approved
 
-For every task at `status: ready`, write one dispatch intent — see the executor rules
+For every task at `x-workflow: ready`, write one dispatch intent — see the executor rules
 in your system prompt for the exact file format. Route by what the work actually is:
 
 | The task is about | assignee |
@@ -201,7 +201,7 @@ document at it with `objective: /objectives/<project-slug>.md`. Keep it to ten l
 ```markdown
 ---
 type: Objective
-status: active            # active | met | abandoned
+x-workflow: active        # active | met | abandoned
 projects: [ "/projects/<slug>/index.md" ]
 ---
 
@@ -216,7 +216,7 @@ Not "improve coverage" but "every v2 page has an e2e spec that runs in CI on eve
 ```
 
 Update it when the human's ask changes the goal, and list it in the panel's `index.md`. Set
-`status: met` only when the "done when" statements are all true — that is a claim about the
+`x-workflow: met` only when the "done when" statements are all true — that is a claim about the
 world, so cite what proves each one.
 
 ### 7. Keep the knowledge base fed
