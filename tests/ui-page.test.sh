@@ -333,6 +333,33 @@ assert_contains "the id tag is styled" "$html" ".tid {"
 
 # The why behind each project had no writer and no reader: an empty directory nobody asked about.
 assert_contains "objectives have their own section" "$html" 'id="sec-objectives"'
+assert_contains "objectives render without their frontmatter" "$html" "md(stripFrontmatter(o.body"
+if command -v node >/dev/null 2>&1; then
+  sf="$(python3 - "$PAGE" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+i = s.find("function stripFrontmatter(")
+if i < 0:
+    print("console.log('no stripFrontmatter')"); raise SystemExit
+depth, j = 0, s.index("{", i)
+for k in range(j, len(s)):
+    depth += {"{": 1, "}": -1}.get(s[k], 0)
+    if depth == 0:
+        break
+print(s[i:k + 1])
+print(r"""
+const cases = [
+  ["type: Objective\nstatus: active\n\n# T\n\nWhy now.", "T", "Why now."],
+  ["---\ntype: Objective\n---\n# T\nbody", "T", "body"],
+  ["Plain text only.", "T", "Plain text only."],
+];
+const bad = cases.filter(([src, title, want]) => stripFrontmatter(src, title).trim() !== want);
+console.log(bad.length ? "FAIL " + JSON.stringify(bad.map(c => stripFrontmatter(c[0], c[1]))) : "OK");
+""")
+PY
+)"
+  assert_eq "stripFrontmatter drops frontmatter and the repeated title" "$(node -e "$sf" 2>&1)" "OK"
+fi
 assert_contains "and an empty state that says who writes them" "$html" "project-manager writes"
 assert_contains "the knowledge row counts documents by kind" "$html" "s.knowledge && s.knowledge.kinds"
 

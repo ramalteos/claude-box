@@ -54,10 +54,15 @@ header {
 .status::-webkit-scrollbar { display: none; }
 .actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
 #actionbar { display: contents; }
-@media (max-width: 900px) {
+/* Below this width brand + actions and the status pills do not fit one row: status gets its
+   own full row instead of being clipped, and fades at the edge when it still has to scroll. */
+@media (max-width: 1560px) {
   header { flex-wrap: wrap; row-gap: var(--space-2); }
   .actions { margin-left: auto; }
   .status { order: 3; flex-basis: 100%; }
+}
+@media (max-width: 1100px) {
+  .status { mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
 }
 h1 { font-size: 15px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
 h1 span { color: var(--ink-3); font-weight: 450; }
@@ -212,6 +217,7 @@ button:hover { border-color: var(--accent); color: var(--accent); }
 .task:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .task:last-child { margin-bottom: 0; }
 .task-head { display: flex; align-items: baseline; gap: var(--space-1); }
+.task-head .tid { flex: none; }
 .task-title { font-weight: 600; font-size: var(--text-md); line-height: 1.35; }
 .task-desc { font-size: var(--text-sm); color: var(--ink-2); margin-top: var(--space-1); line-height: 1.45; }
 .task-note {
@@ -233,8 +239,9 @@ button:hover { border-color: var(--accent); color: var(--accent); }
 .tid {
   font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--ink-3);
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px;
-  padding: 0 4px; margin-right: 6px; vertical-align: 1px;
+  padding: 0 4px; margin-right: 6px; vertical-align: 1px; white-space: nowrap;
 }
+td .chip { white-space: nowrap; display: inline-block; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .chip { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--panel-2); color: var(--ink-2); }
 .chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.bad { color: var(--bad); }
@@ -437,6 +444,23 @@ const store = {
 // renders outside render() and needs it too.
 const jiraUrl = (key) => (state && state.jira && state.jira.site && key)
   ? `${state.jira.site}/browse/${encodeURIComponent(key)}` : "";
+
+// An objective's body arrives with its frontmatter as bare "key: value" lines (sometimes inside
+// ---), then its title again as a heading. Both are shown elsewhere on the row: drop them.
+function stripFrontmatter(text, title) {
+  let lines = String(text || "").split("\n");
+  if (lines[0] === "---") {
+    const end = lines.indexOf("---", 1);
+    if (end > 0) lines = lines.slice(end + 1);
+  } else {
+    let i = 0;
+    while (i < lines.length && /^[A-Za-z_][\w-]*:\s/.test(lines[i])) i++;
+    if (i > 0 && (i === lines.length || lines[i].trim() === "")) lines = lines.slice(i);
+  }
+  while (lines.length && lines[0].trim() === "") lines.shift();
+  if (lines.length && title && lines[0].replace(/^#+\s*/, "").trim() === String(title).trim()) lines.shift();
+  return lines.join("\n");
+}
 
 // Empty board columns fold to a slim strip; a click opens one until the next click.
 const expandedCols = new Set();
@@ -848,7 +872,7 @@ function render(s) {
     ${objs.map(o => `<tr>
       <td><div class="t">${esc(o.title)}</div>
           <div class="dim mono">${esc(o.path)}</div>
-          <div class="md" style="margin-top:6px">${md(o.body || "")}</div></td>
+          <div class="md" style="margin-top:6px">${md(stripFrontmatter(o.body || "", o.title))}</div></td>
       <td style="white-space:nowrap;vertical-align:top">
         ${o.status ? `<span class="chip">${esc(o.status)}</span>` : ""}
         ${(o.projects || []).map(p => `<span class="chip">${esc(p.split("/")[2] || p)}</span>`).join("")}
