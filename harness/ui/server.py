@@ -1454,12 +1454,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, body, content_type):
         payload = body.encode() if isinstance(body, str) else body
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(payload)
+        # A client that hung up mid-answer (a closed tab, a reload, a headless screenshot) is
+        # normal, not an error: drop it quietly. Treating it as one also tried to send a 500
+        # down the same dead socket and printed two tracebacks per request.
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     # Bound to 127.0.0.1, but a browser sends requests here from a page on any origin whose
     # DNS was rebound to 127.0.0.1 — and that page is then same-origin, reads the action token

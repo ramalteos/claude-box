@@ -47,6 +47,19 @@ post() { curl -s -X POST -H 'Content-Type: application/json' ${2:+-H "X-CB-Token
 # --- actions OFF by default ---------------------------------------------------
 PORT="$(free_port)"
 assert_ok "the dashboard starts read-only" start_ui "$PORT"
+# A client that hangs up mid-answer (a closed tab, a headless screenshot) is normal: the server
+# drops it quietly instead of printing a traceback per request.
+python3 - "$PORT" <<'PY'
+import socket, struct, sys, time
+port = int(sys.argv[1])
+for _ in range(6):
+    s = socket.create_connection(("127.0.0.1", port))
+    s.sendall(b"GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % port)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    s.close()
+time.sleep(2)
+PY
+assert_fails "a client that hangs up leaves no traceback" grep -q Traceback "$SANDBOX/ui.log"
 assert_contains "a write is refused when actions are off" "$(post '{"action":"tick"}')" "actions are off"
 assert_contains "the page ships no token when actions are off" \
   "$(curl -s "http://127.0.0.1:$PORT/" | grep -c 'ACTION_TOKEN = ""')" "1"
