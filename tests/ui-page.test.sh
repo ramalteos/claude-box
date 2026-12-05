@@ -77,7 +77,8 @@ const els = {};
 // above and broke every time a section was added.
 const makeEl = () => ({ textContent: "", innerHTML: "", hidden: false, dataset: {},
                         classList: { add() {}, remove() {}, contains: () => false } });
-global.document = { getElementById: id => (els[id] = els[id] || makeEl()), querySelectorAll: () => [], addEventListener(){} };
+global.document = { getElementById: id => (els[id] = els[id] || makeEl()), querySelector: () => null,
+                    querySelectorAll: () => [], addEventListener(){} };
 global.window = {}; global.setInterval = () => 0;
 const base = { api: 11, instance: "/p", lock:{}, cap:{}, spend:{}, boxes:[], projects:[], logs:[],
                ticks:[], runs:[], timeline:[], role_stats:[], roles:[], pending:[], rejected:[],
@@ -260,10 +261,26 @@ case "$html" in *"attSection.hidden"*) fail "needs you is hidden when empty" ;; 
 assert_contains "needs you has an empty state" "$html" "Nothing needs you"
 
 # Every top region collapses, and the choice survives a reload.
-for sid in sec-boxes sec-attention sec-board sec-prs sec-projects; do
+for sid in sec-boxes sec-attention sec-board; do
   assert_contains "$sid is collapsible" "$html" "<details class=\"sec\" id=\"$sid\""
 done
 assert_contains "collapse state is remembered" "$html" 'store.set(key, d.open ? "1" : "0")'
+
+# The secondary panels are tabs under the board: one tab each, the choice remembered, and the
+# tab bar is static markup that a poll never rewrites.
+for key in prs activity runs objectives projects pending knowledge memory roles logs refused; do
+  assert_contains "the $key panel has a tab" "$html" "data-tab=\"$key\""
+done
+assert_contains "the selected tab is remembered" "$html" 'store.set("tab", key)'
+tabs_chk="$(python3 - "$PAGE" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+body = s[s.index('function render(s) {'):s.index('async function poll()')]
+print("rewritten" if 'setHTML("tabs"' in body or 'tabs").innerHTML' in body else "OK")
+PY
+)"
+assert_eq "render never rewrites the tab bar" "$tabs_chk" "OK"
+assert_contains "pending memory is highlighted when it has items" "$html" 'classList.toggle("has-items"'
 assert_contains "the attention list is bounded tighter than the rest" "$html" 'class="scroll tight" id="attention"'
 
 

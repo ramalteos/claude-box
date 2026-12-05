@@ -63,16 +63,40 @@ h1 { font-size: 15px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
 h1 span { color: var(--ink-3); font-weight: 450; }
 main { padding: 20px; max-width: 1600px; margin: 0 auto; }
 section { margin-bottom: 24px; }
-/* Two columns for the middle of the page: the things you read together, side by side.
-   Collapses to one column on a narrow window. */
 /* Needs you (wider) beside In flight; one column on a narrow window. */
 .top { display: grid; gap: var(--space-4); grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; }
 .top > .sec { margin-bottom: var(--space-3); }
 .top #boxes { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 1100px) { .top { grid-template-columns: minmax(0, 1fr); } }
-.cols { display: grid; gap: 20px; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); align-items: start; }
-@media (max-width: 1180px) { .cols { grid-template-columns: minmax(0, 1fr); } }
-.cols > div { min-width: 0; }
+/* Secondary panels as tabs under the board. */
+.tabs-wrap {
+  margin-top: var(--space-3); background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); overflow: hidden;
+}
+.tabs {
+  display: flex; gap: 2px; padding: 0 var(--space-2); border-bottom: 1px solid var(--line);
+  overflow-x: auto; scrollbar-width: none;
+}
+.tabs::-webkit-scrollbar { display: none; }
+.tab {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  padding: 11px 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; color: var(--ink-2); font-size: var(--text-sm); font-weight: 600;
+}
+.tab:hover { color: var(--ink); border-color: transparent; border-bottom-color: var(--line); }
+.tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tab-count {
+  font-size: var(--text-xs); font-variant-numeric: tabular-nums; color: var(--ink-3);
+  background: var(--panel-2); border-radius: 999px; padding: 0 7px;
+}
+.tab-count:empty { display: none; }
+.tab.has-items .tab-count { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.tabpanel > .scroll, .tabpanel > .grid.bounded {
+  border: 0; border-radius: 0; background: transparent; max-height: min(70vh, 900px);
+}
+.tabpanel > .grid.bounded { padding: var(--space-3); }
+.tabpanel > .note { padding: var(--space-2) var(--space-4) 0; margin: 0; }
+.tabpanel .empty { border: 0; }
 /* Secondary sections fold away — but a collapsed section must still LOOK like a panel.
    As bare uppercase labels floating in whitespace they read as stray text, not as something
    you can open. So each one is a card with a clickable header. */
@@ -325,66 +349,39 @@ tr:hover td { background: var(--panel-2); }
     <div class="board" id="board"></div>
   </details>
 
-  <div class="cols">
-    <div>
-      <details class="sec" id="sec-prs" open>
-        <summary>Pull requests <span class="dim" id="prscount"></span></summary>
-        <div class="scroll" id="prs"></div>
-      </details>
-
-      <details class="sec" id="sec-activity" open>
-        <summary>Activity <span class="dim" id="timelinecount"></span></summary>
-        <div class="scroll" id="timeline"></div>
-      </details>
-
-      <details class="sec" id="sec-runs">
-        <summary>Runs <span class="dim" id="runscount"></span></summary>
-        <div class="scroll" id="ticks"></div>
-      </details>
-    </div>
-
-    <div>
-      <details class="sec" id="sec-objectives" open>
-        <summary>Objectives <span class="dim" id="objectivescount"></span></summary>
-        <div class="scroll" id="objectives"></div>
-      </details>
-
-      <details class="sec" id="sec-projects" open>
-        <summary>Projects <span class="dim" id="projectscount"></span></summary>
-        <div class="scroll" id="projects"></div>
-      </details>
-
-      <details class="sec" id="sec-pending" open>
-        <summary>Pending memory <span class="dim" id="pendingcount"></span></summary>
-        <div class="grid bounded" id="pending"></div>
-        <p class="note" id="pendingnote"></p>
-      </details>
-
-      <details class="sec" id="sec-knowledge">
-        <summary>Knowledge <span class="dim" id="knowledgecount"></span></summary>
-        <div class="scroll" id="knowledge"></div>
-      </details>
-
-      <details class="sec" id="sec-memory">
-        <summary>Memory <span class="dim" id="memcount"></span></summary>
-        <div class="scroll" id="memory"></div>
-      </details>
-
-      <details class="sec" id="sec-roles">
-        <summary>Roles <span class="dim">— who can be dispatched, at what cost</span></summary>
-        <div class="scroll" id="rolestats"></div>
-      </details>
-
-      <details class="sec" id="sec-logs">
-        <summary>Logs <span class="dim" id="logscount"></span></summary>
-        <div class="scroll" id="logs"></div>
-      </details>
-
-      <details class="sec" id="sec-refused">
-        <summary>Refused dispatches <span class="dim" id="rejectedcount"></span></summary>
-        <div class="scroll" id="rejected"></div>
-      </details>
-    </div>
+  <!-- Everything else, one panel at a time. The tab bar is static markup: a poll only fills
+       the panels and the counts, so the selected tab never jumps. -->
+  <div class="tabs-wrap">
+    <nav class="tabs" role="tablist">
+      <button class="tab" role="tab" data-tab="prs">Pull requests <span class="tab-count" id="prscount"></span></button>
+      <button class="tab" role="tab" data-tab="activity">Activity <span class="tab-count" id="timelinecount"></span></button>
+      <button class="tab" role="tab" data-tab="runs">Runs <span class="tab-count" id="runscount"></span></button>
+      <button class="tab" role="tab" data-tab="objectives">Objectives <span class="tab-count" id="objectivescount"></span></button>
+      <button class="tab" role="tab" data-tab="projects">Projects <span class="tab-count" id="projectscount"></span></button>
+      <button class="tab" role="tab" data-tab="pending">Pending memory <span class="tab-count" id="pendingcount"></span></button>
+      <button class="tab" role="tab" data-tab="knowledge">Knowledge <span class="tab-count" id="knowledgecount"></span></button>
+      <button class="tab" role="tab" data-tab="memory">Memory <span class="tab-count" id="memcount"></span></button>
+      <button class="tab" role="tab" data-tab="roles">Roles</button>
+      <button class="tab" role="tab" data-tab="logs">Logs <span class="tab-count" id="logscount"></span></button>
+      <button class="tab" role="tab" data-tab="refused">Refused dispatches <span class="tab-count" id="rejectedcount"></span></button>
+    </nav>
+    <section class="tabpanel" role="tabpanel" data-panel="prs" id="sec-prs"><div class="scroll" id="prs"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="activity" id="sec-activity" hidden><div class="scroll" id="timeline"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="runs" id="sec-runs" hidden><div class="scroll" id="ticks"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="objectives" id="sec-objectives" hidden><div class="scroll" id="objectives"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="projects" id="sec-projects" hidden><div class="scroll" id="projects"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="pending" id="sec-pending" hidden>
+      <div class="grid bounded" id="pending"></div>
+      <p class="note" id="pendingnote"></p>
+    </section>
+    <section class="tabpanel" role="tabpanel" data-panel="knowledge" id="sec-knowledge" hidden><div class="scroll" id="knowledge"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="memory" id="sec-memory" hidden><div class="scroll" id="memory"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="roles" id="sec-roles" hidden>
+      <p class="note">Who can be dispatched, and at what cost.</p>
+      <div class="scroll" id="rolestats"></div>
+    </section>
+    <section class="tabpanel" role="tabpanel" data-panel="logs" id="sec-logs" hidden><div class="scroll" id="logs"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="refused" id="sec-refused" hidden><div class="scroll" id="rejected"></div></section>
   </div>
 </main>
 
@@ -490,7 +487,14 @@ function render(s) {
   // Counts, because a bounded list hides how much there is.
   const n = (id, count, cap) => {
     const el = document.getElementById(id);
-    if (el) el.textContent = count ? (cap && count >= cap ? `(${count}, newest first)` : `(${count})`) : "";
+    if (!el) return;
+    const capped = cap && count >= cap;
+    if (el.classList.contains("tab-count")) {
+      el.textContent = count ? (capped ? `${count}+` : String(count)) : "";
+      el.title = capped ? `the newest ${count}` : "";
+    } else {
+      el.textContent = count ? (capped ? `(${count}, newest first)` : `(${count})`) : "";
+    }
   };
 
   const slug = document.getElementById("slug");
@@ -731,7 +735,9 @@ function render(s) {
     </tbody></table>` : `<div class="empty">No box has run yet.</div>`);
 
   // pending memory — proposals, with the accept/drop that used to be terminal-only
-  document.getElementById("pendingcount").textContent = s.pending.length ? `(${s.pending.length})` : "";
+  n("pendingcount", s.pending.length);
+  const pendingTab = document.querySelector('[data-tab="pending"]');
+  if (pendingTab) pendingTab.classList.toggle("has-items", s.pending.length > 0);
   setHTML("pendingnote", can("memory-accept")
     ? `Accepting routes a proposal into its tier. <code>claude-box harness memory</code> does the same from a terminal.`
     : actionsStale
@@ -756,7 +762,7 @@ function render(s) {
   // memory — what agents actually read on their next run
   const mem = s.memory || { global: [], repo: [], kb: { index: "", docs: [] } };
   const entries = [...(mem.global || []), ...(mem.repo || [])];
-  document.getElementById("memcount").textContent = entries.length ? `(${entries.length} accepted)` : "";
+  n("memcount", entries.length);
   setHTML("memory", (entries.length || mem.kb.index) ? `
     <table><thead><tr><th>tier</th><th>where</th><th>content</th></tr></thead><tbody>
     ${entries.map(e => `<tr style="cursor:pointer" onclick="showMemory('${e.tier === "global" ? "global" : "repo"}',${jsq(e.path || e.file)})">
@@ -1250,6 +1256,21 @@ for (const d of document.querySelectorAll("details.sec[id]")) {
   if (saved !== null) d.open = saved === "1";
   d.addEventListener("toggle", () => store.set(key, d.open ? "1" : "0"));
 }
+
+// The secondary panels are tabs; which one you were reading is a preference that survives a
+// reload, and a poll never touches it.
+function selectTab(key) {
+  const tabs = [...document.querySelectorAll(".tab")];
+  if (!tabs.some(b => b.dataset.tab === key)) key = "prs";
+  for (const b of tabs) b.setAttribute("aria-selected", String(b.dataset.tab === key));
+  for (const p of document.querySelectorAll(".tabpanel")) p.hidden = p.dataset.panel !== key;
+  store.set("tab", key);
+}
+document.querySelector(".tabs").addEventListener("click", (e) => {
+  const b = e.target.closest(".tab");
+  if (b) selectTab(b.dataset.tab);
+});
+selectTab(store.get("tab") || "prs");
 
 setInterval(poll, 3000);
 setInterval(tailLog, 2000);
