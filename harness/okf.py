@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""The one reader and writer of panel frontmatter, OKF v0.3.
+
+Panels used to be read by three hand-written parsers (awk in the harness, a regex parser in the
+dashboard server, ad hoc Python) that disagreed: a YAML block list the harness read was invisible
+to the dashboard. Everything now goes through this module. Standard library only, so claude-box
+keeps having no dependencies.
+
+It reads the YAML 1.2 subset panels use: a top-level block mapping; plain, single- and
+double-quoted scalars; flow sequences (also across lines); block sequences; flow mappings, as
+values and as list items; one level of nested block mapping; `#` comments. A value outside the
+subset is a Finding naming the file, line and key, and its best-effort raw text is still
+returned: never a silent empty value.
+
+Writes replace only the lines of the key being changed (OKF §4: do not re-serialize values you
+did not change). CLI: get | list | set | set-workflow | fix | check, see main().
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+
+BUNDLE_EXCLUDE = ("_wt", "CLAUDE.md", "SCHEMA.md", "DASHBOARD.md")
+RESERVED = ("index.md", "log.md")
+
+_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?:[ \t]+(.*)|[ \t]*)$")
+_NESTED_KEY = re.compile(r"^([ \t]+)([A-Za-z_][A-Za-z0-9_.-]*):(?:[ \t]+(.*)|[ \t]*)$")
+_ITEM = re.compile(r"^([ \t]*)-(?:[ \t]+(.*)|[ \t]*)$")
+# A plain scalar may not start with a YAML indicator, nor contain ": " or " #".
+_BAD_START = tuple("[]{},#&*!|>'\"%@`")
+_NEEDS_QUOTE = re.compile(r"(^[\s\-?:,\[\]{}#&*!|>'\"%@`])|(: )|( #)|(\s$)|^$")
+_NUMBERISH = re.compile(r"^(?:[-+]?\d[\d_.eE+-]*|true|false|yes|no|on|off|null|~)$", re.IGNORECASE)
+
+
+@dataclass
+class Finding:
+    path: str
+    line: int
+    key: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.path}:{self.line}: {self.key}: {self.message}"
+
+
+@dataclass
+class Doc:
+    fields: dict = field(default_factory=dict)
+    body: str = ""
+    findings: list = field(default_factory=list)
+    has_frontmatter: bool = False
+    # Line spans of each top-level key inside the file, 0-based [start, end), for writes.
+    spans: dict = field(default_factory=dict)
+    close_line: int = -1  # index of the closing "---" line, -1 without frontmatter
+    # Lines whose value is a fixable plain scalar: line index -> (key, raw value, prefix).
+    fixable: dict = field(default_factory=dict)
+
+
+# --- scalars -----------------------------------------------------------------------------
+
+
+def _strip_comment(text: str) -> str:
+    """Drop a trailing ` # comment` that sits outside quotes."""
+    quote = None
+    for i, ch in enumerate(text):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and (i == 0 or text[i - 1] in " \t"):
+            return text[:i].rstrip()
+    return text.rstrip()
+
+
+def _unquote(text: str) -> str | None:
+    """The value of a quoted scalar, or None when `text` is not one complete quoted scalar."""
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        inner, out, i = text[1:-1], [], 0
+        while i < len(inner):
+            ch = inner[i]
+            if ch == "\\" and i + 1 < len(inner):
+                nxt = inner[i + 1]
+                out.append({"n": "\n", "t": "\t", '"': '"', "\\": "\\", "/": "/"}.get(nxt, "\\" + nxt))
+                i += 2
+                continue
+            if ch == '"':
+                return None  # an unescaped quote inside: not one scalar
+            out.append(ch)
+            i += 1
+        return "".join(out)
+    if len(text) >= 2 and text[0] == "'" and text[-1] == "'":
+        inner = text[1:-1]
+        if re.search(r"(?<!')'(?!')", inner.replace("''", "")):
+            return None
+        return inner.replace("''", "'")
+    return None
+
+
+def _scalar(raw: str) -> tuple[str, str | None]:
+    """(value, problem). Problem is None for a valid scalar of the subset."""
+    text = _strip_comment(raw.strip())
+    if not text:
+        return "", None
+    if text[0] in "\"'":
+        value = _unquote(text)
+        if value is None:
+            return text, "unbalanced quotes"
+        return value, None
+    if text.startswith(_BAD_START):
+        return text, "a plain value may not start with " + repr(text[0]) + "; quote it"
+    if ": " in text or text.endswith(":"):
+        return text, "a plain value may not contain ': '; quote it"
+    return text, None
+
+
+def _split_flow(inner: str) -> list[str]:
+    """Split flow-collection content on commas outside quotes and nested brackets."""
+    parts, cur, quote, depth = [], [], None, 0
+    for ch in inner:
+        if quote:
+            cur.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    parts.append("".join(cur))
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _flow_map(text: str) -> tuple[dict, str | None]:
+    inner = text.strip()[1:-1]
+    out, problem = {}, None
+    for part in _split_flow(inner):
+        k, sep, v = part.partition(":")
+        if not sep:
+            problem = problem or f"flow mapping entry without ':': {part!r}"
+            continue
+        value, p = _flow_scalar(v)
+        out[k.strip()] = value
+        problem = problem or p
+    return out, problem
+
+
+def _flow_scalar(raw: str) -> tuple[str, str | None]:
+    """A scalar inside a flow collection: plain values may contain ':' but not ': ' or ','."""
+    text = raw.strip()
+    if not text:
+        return "", None
+    if text[0] in "\"'":
+        value = _unquote(text)
+        return (text, "unbalanced quotes") if value is None else (value, None)
+    return text, None
+
+
+def _flow_value(text: str):
+    """Parse a complete flow sequence or mapping. Returns (value, problem)."""
+    text = text.strip()
+    if text.startswith("{"):
+        return _flow_map(text)
+    inner = text[1:-1]
+    items, problem = [], None
+    for part in _split_flow(inner):
+        if part.startswith("{"):
+            value, p = _flow_map(part)
+        else:
+            value, p = _flow_scalar(part)
+        items.append(value)
+        problem = problem or p
+    return items, problem
+
+
+def _balanced(text: str) -> bool:
+    quote, depth = None, 0
+    for ch in text:
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+    return depth <= 0 and quote is None
+
+
+# --- parsing ----------------------------------------------------------------------------
+
+
+def parse(text: str, path: str = "") -> Doc:
+    doc = Doc()
+    lines = text.split("\n")
+    if not lines or lines[0].rstrip() != "---":
+        doc.body = text
+        return doc
+    close = next((i for i in range(1, len(lines)) if lines[i].rstrip() == "---"), -1)
+    if close < 0:
+        doc.findings.append(Finding(path, 1, "", "frontmatter has no closing '---' line"))
+        doc.body = text
+        return doc
+    doc.has_frontmatter = True
+    doc.close_line = close
+    doc.body = "\n".join(lines[close + 1:])
+
+    def find(i: int, key: str, message: str) -> None:
+        doc.findings.append(Finding(path, i + 1, key, message))
+
+    i = 1
+    while i < close:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        m = _KEY.match(line)
+        if not m:
+            find(i, "", "not a 'key: value' line")
+            i += 1
+            continue
+        key, rest = m.group(1), (m.group(2) or "")
+        start = i
+        if key in doc.fields:
+            find(i, key, "duplicate key")
+        value_text = _strip_comment(rest)
+        if value_text.startswith("[") or value_text.startswith("{"):
+            buf, j = rest, i
+            while not _balanced(buf) and j + 1 < close:
+                j += 1
+                buf += "\n" + lines[j]
+            if not _balanced(buf):
+                find(i, key, "unclosed flow collection")
+            value, problem = _flow_value(_strip_comment(buf.replace("\n", " ")))
+            if problem:
+                find(i, key, problem)
+            doc.fields[key] = value
+            i = j + 1
+        elif value_text:
+            value, problem = _scalar(rest)
+            if problem:
+                find(i, key, problem)
+                if problem.endswith("quote it"):
+                    doc.fixable[i] = (key, value, line[: line.index(":") + 1] + " ")
+            doc.fields[key] = value
+            i += 1
+        else:
+            # A block sequence or a nested mapping in the indented lines below, or empty.
+            j = i + 1
+            items, nested, kind = [], {}, None
+            while j < close:
+                nxt = lines[j]
+                if not nxt.strip() or nxt.strip().startswith("#"):
+                    j += 1
+                    continue
+                im = _ITEM.match(nxt)
+                nm = _NESTED_KEY.match(nxt)
+                if im and (kind in (None, "seq")) and (im.group(1) or kind == "seq" or True):
+                    if not im.group(1) and _KEY.match(nxt):
+                        break
+                    kind = "seq"
+                    item = im.group(2) or ""
+                    if item.startswith("{"):
+                        value, problem = _flow_map(_strip_comment(item))
+                    elif re.match(r"^[A-Za-z_][\w.-]*:\s", item):
+                        value, problem = item, "a block mapping inside a list item is outside the subset"
+                    else:
+                        value, problem = _scalar(item)
+                        if problem and problem.endswith("quote it"):
+                            doc.fixable[j] = (key, value, nxt[: len(nxt) - len(nxt.lstrip())] + "- ")
+                    if problem:
+                        find(j, key, problem)
+                    items.append(value)
+                    j += 1
+                elif nm and kind in (None, "map"):
+                    kind = "map"
+                    sub, raw = nm.group(2), nm.group(3) or ""
+                    if raw.strip().startswith(("[", "{")):
+                        value, problem = _flow_value(_strip_comment(raw))
+                    elif not raw.strip():
+                        value, problem = "", "a nested mapping deeper than one level is outside the subset"
+                    else:
+                        value, problem = _scalar(raw)
+                    if problem:
+                        find(j, f"{key}.{sub}", problem)
+                    nested[sub] = value
+                    j += 1
+                elif nxt[:1] in " \t":
+                    find(j, key, "indented line outside the subset")
+                    j += 1
+                else:
+                    break
+            doc.fields[key] = items if kind == "seq" else nested if kind == "map" else None
+            i = j
+        doc.spans[key] = (start, i)
+    return doc
+
+
+def read(path: str) -> Doc:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return Doc()
+    return parse(text, path)
+
+
+def get(path: str, key: str):
+    return read(path).fields.get(key)
+
+
+# --- writing ----------------------------------------------------------------------------
+
+
+def _quote(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+
+
+def _serialize(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{k}: {_flow_item(v)}" for k, v in value.items()) + " }"
+    if isinstance(value, (list, tuple)):
+        return "[ " + ", ".join(_flow_item(v) if isinstance(v, dict) else _quote(str(v)) for v in value) + " ]" if value else "[ ]"
+    value = str(value)
+    if _NEEDS_QUOTE.search(value) or _NUMBERISH.match(value):
+        return _quote(value)
+    return value
+
+
+def _flow_item(value) -> str:
+    if isinstance(value, dict):
+        return _serialize(value)
+    value = str(value)
+    if re.search(r"[,\[\]{}:#'\"]|^\s|\s$", value) or _NUMBERISH.match(value) or not value:
+        return _quote(value)
+    return value
+
+
+def _write(path: str, lines: list[str]) -> None:
+    tmp = path + ".okf-tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    os.replace(tmp, path)
+
+
+def set_key(path: str, key: str, value) -> None:
+    """Set one key, rewriting only its own lines. A file without frontmatter is left alone."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    doc = parse(text, path)
+    if not doc.has_frontmatter:
+        return
+    lines = text.split("\n")
+    if isinstance(value, str) and value.strip()[:1] in ("[", "{"):
+        rendered = value.strip()
+    else:
+        rendered = _serialize(value)
+    new = f"{key}: {rendered}" if rendered else f"{key}:"
+    if key in doc.spans:
+        start, end = doc.spans[key]
+        lines[start:end] = [new]
+    else:
+        lines.insert(doc.close_line, new)
+    _write(path, lines)
+
+
+def fix(path: str) -> list:
+    """Quote plain values that break the subset when the repair is unambiguous. Returns the
+    findings it could not repair."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    doc = parse(text, path)
+    if doc.fixable:
+        lines = text.split("\n")
+        for idx, (_key, raw, prefix) in doc.fixable.items():
+            lines[idx] = prefix + _quote(raw)
+        _write(path, lines)
+        doc = read(path)
+    return doc.findings
+
+
+# --- bundle -----------------------------------------------------------------------------
+
+
+def _bundle_files(root: str):
+    root = os.path.abspath(root)
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel = os.path.relpath(dirpath, root)
+        top = rel.split(os.sep)[0] if rel != "." else ""
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and not (rel == "." and d in BUNDLE_EXCLUDE))
+        if top.startswith(".") or top in BUNDLE_EXCLUDE:
+            continue
+        for name in sorted(filenames):
+            if not name.endswith(".md") or name.startswith("."):
+                continue
+            if rel == "." and name in BUNDLE_EXCLUDE:
+                continue
+            yield os.path.join(dirpath, name), rel == "."
+
+
+def check(root: str) -> list:
+    """Findings that make the bundle non-conformant, plus warnings (message starts 'warning:')."""
+    found = []
+    for path, at_root in _bundle_files(root):
+        doc = read(path)
+        name = os.path.basename(path)
+        if name in RESERVED:
+            if doc.has_frontmatter and not (name == "index.md" and at_root):
+                found.append(Finding(path, 1, "", f"{name} carries no frontmatter here (OKF §8, §9)"))
+            found.extend(doc.findings)
+            continue
+        found.extend(doc.findings)
+        if doc.has_frontmatter and not doc.fields.get("type"):
+            found.append(Finding(path, 1, "type", "warning: frontmatter without 'type' is not a concept (OKF §3.2)"))
+    return found
+
+
+# --- lifecycle --------------------------------------------------------------------------
+
+
+def derive_status(doc_type: str, workflow: str) -> str:
+    """OKF lifecycle from a document's board column (or a knowledge document's old status)."""
+    workflow = (workflow or "").strip().lower()
+    if doc_type == "Task":
+        return {"done": "stable", "cancelled": "deprecated"}.get(workflow, "draft")
+    if doc_type == "Project":
+        return "stable"
+    if doc_type == "Objective":
+        return "deprecated" if workflow == "abandoned" else "stable"
+    return {"stub": "draft", "documented": "stable", "current": "stable",
+            "superseded": "deprecated", "draft": "draft", "stable": "stable",
+            "deprecated": "deprecated"}.get(workflow, "draft")
+
+
+# --- CLI --------------------------------------------------------------------------------
+
+
+def _print_value(value) -> None:
+    if value is None or value == "":
+        return
+    if isinstance(value, list):
+        for item in value:
+            print(_serialize(item) if isinstance(item, dict) else item)
+    elif isinstance(value, dict):
+        print(_serialize(value))
+    else:
+        print(value)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2:
+        print("usage: okf.py get|list <file> <key> | set <file> <key> <value> | "
+              "set-workflow <file> <value> | fix <file> | check <bundle>", file=sys.stderr)
+        return 2
+    cmd = argv[0]
+    if cmd in ("get", "list") and len(argv) == 3:
+        doc = read(argv[1])
+        for f in doc.findings:
+            if f.key in ("", argv[2]) or f.key.startswith(argv[2] + "."):
+                print(f"okf: {f}", file=sys.stderr)
+        _print_value(doc.fields.get(argv[2]))
+        return 0
+    if cmd == "set" and len(argv) == 4:
+        set_key(argv[1], argv[2], argv[3])
+        return 0
+    if cmd == "set-workflow" and len(argv) == 3:
+        doc_type = str(get(argv[1], "type") or "")
+        set_key(argv[1], "x-workflow", argv[2])
+        set_key(argv[1], "status", derive_status(doc_type, argv[2]))
+        return 0
+    if cmd == "fix" and len(argv) == 2:
+        left = fix(argv[1])
+        for f in left:
+            print(f"okf: {f}", file=sys.stderr)
+        return 1 if left else 0
+    if cmd == "check" and len(argv) == 2:
+        found = check(argv[1])
+        for f in found:
+            print(f"okf: {f}")
+        return 1 if any(not f.message.startswith("warning:") for f in found) else 0
+    print(f"okf.py: bad arguments: {' '.join(argv)}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
