@@ -421,7 +421,7 @@ EOF
 bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set +e; resolve_instance "$2" >/dev/null 2>&1
   task_reconcile "$2/projects/auto/tasks/to1.md" timeout >/dev/null 2>&1' _ "$CB" "$INST"
 assert_contains "a timed-out task stays in-progress"   "$(grep '^status:' "$TASK_DIR/to1.md")" "in-progress"
-assert_contains "and records the attempt" "$(cat "$TASK_DIR/to1.md")" "attempts: 1"
+assert_ok "and records the attempt" grep -Eq '^attempts: "?1"?$' "$TASK_DIR/to1.md"
 out="$("$CB" harness do "$INST" --resume --project auto --dry-run 2>&1)"
 assert_contains "so resume still lists it" "$out" "to1.md"
 

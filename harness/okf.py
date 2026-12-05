@@ -367,6 +367,8 @@ def set_key(path: str, key: str, value) -> None:
     lines = text.split("\n")
     if isinstance(value, str) and value.strip()[:1] in ("[", "{"):
         rendered = value.strip()
+    elif isinstance(value, str) and value.strip()[:1] in "\"'" and _unquote(value.strip()) is not None:
+        rendered = value.strip()  # already a quoted YAML scalar: written as given
     else:
         rendered = _serialize(value)
     new = f"{key}: {rendered}" if rendered else f"{key}:"
@@ -461,6 +463,28 @@ def _print_value(value) -> None:
         print(value)
 
 
+def _flat(text) -> str:
+    return str(text).replace("\t", " ").replace("\n", "\\n")
+
+
+def dump(path: str) -> list[str]:
+    """Every field as tab-separated records, for the harness's shell-side cache:
+    S key value (scalar) · R key flow-text + L key item… (list) · M key flow-text (mapping)."""
+    doc = read(path)
+    for f in doc.findings:
+        print(f"okf: {f}", file=sys.stderr)
+    out = []
+    for key, value in doc.fields.items():
+        if isinstance(value, list):
+            out.append(f"R\t{key}\t{_flat(_serialize(value))}")
+            out.extend(f"L\t{key}\t{_flat(_serialize(v) if isinstance(v, dict) else v)}" for v in value)
+        elif isinstance(value, dict):
+            out.append(f"M\t{key}\t{_flat(_serialize(value))}")
+        else:
+            out.append(f"S\t{key}\t{_flat('' if value is None else value)}")
+    return out
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print("usage: okf.py get|list <file> <key> | set <file> <key> <value> | "
@@ -473,6 +497,10 @@ def main(argv: list[str]) -> int:
             if f.key in ("", argv[2]) or f.key.startswith(argv[2] + "."):
                 print(f"okf: {f}", file=sys.stderr)
         _print_value(doc.fields.get(argv[2]))
+        return 0
+    if cmd == "dump" and len(argv) == 2:
+        for line in dump(argv[1]):
+            print(line)
         return 0
     if cmd == "set" and len(argv) == 4:
         set_key(argv[1], argv[2], argv[3])

@@ -12,6 +12,7 @@
 # than a feature — so the intent file is the whole interface. See harness/README.md.
 
 HARNESS_DIR="$SETUP_DIR/harness"
+OKF_PY="$HARNESS_DIR/okf.py"
 # Per-box wall-clock limit. A wedged agent must not hold a dispatch slot forever.
 CLAUDE_BOX_ROLE_TIMEOUT="${CLAUDE_BOX_ROLE_TIMEOUT:-2700}"      # 45 min
 CLAUDE_BOX_TASK_ATTEMPTS="${CLAUDE_BOX_TASK_ATTEMPTS:-3}"        # timeouts before a task blocks
@@ -1691,7 +1692,7 @@ cmd_harness_status() {
 # --- memory review ------------------------------------------------------------
 # The gate: role boxes propose, a human accepts. Nothing a box wrote becomes
 # memory here without passing through this command.
-fm_field() { awk -F': *' -v k="$2" '$1 == k { print $2; exit }' "$1"; }
+fm_field() { task_field "$1" "$2"; }
 
 memory_accept() {
   local file="$1" tier repo dst body
@@ -2697,22 +2698,8 @@ pr_ready_if_finished() {
 # knows when it launched a box and what the document says afterwards, so the host writes the
 # transitions it can VERIFY. The role keeps the ones that need judgement: blocked, and the
 # qa/arch verdicts.
-set_task_field() {
-  local doc="$1" key="$2" value="$3"
-  python3 - "$doc" "$key" "$value" <<'PY_SET'
-import re, sys
-path, key, value = sys.argv[1], sys.argv[2], sys.argv[3]
-text = open(path, errors="replace").read()
-end = text.index("\n---", 3) if text.startswith("---") else -1
-if end < 0:
-    raise SystemExit(0)
-front, body = text[:end], text[end:]
-if re.search(r"^%s:" % re.escape(key), front, re.M):
-    front = re.sub(r"^%s:.*$" % re.escape(key), "%s: %s" % (key, value), front, count=1, flags=re.M)
-else:
-    front = front.rstrip("\n") + "\n%s: %s" % (key, value)
-open(path, "w").write(front + body)
-PY_SET
+set_task_field() {  # <doc> <key> <value> — only that key's lines change (okf.py)
+  python3 "$OKF_PY" set "$1" "$2" "$3"
 }
 
 # Called when a box is launched for a task.
@@ -3775,19 +3762,27 @@ Then carry on where this stopped:
 # the first colon), a value may be quoted (`blocked_reason: ""` read back as the two-character
 # string `""`, so an emptiness check said "not empty" and a stalled task never normalised),
 # and the search stops at the closing `---` so prose in the body cannot impersonate a field.
+# Every read of panel frontmatter goes through harness/okf.py, the one OKF v0.3 reader. A Python
+# start per read would cost seconds over the hundreds of reads in a tick, so okf.py's parse of a
+# document is cached in a file that is valid while it is newer than the document (bash's
+# built-in -nt: no process). Prints the cache path, nothing for a missing document.
+okf_cache() {  # <doc>
+  local doc="$1" dir c
+  [ -f "$doc" ] || return 0
+  dir="${INSTANCE_STATE:+$INSTANCE_STATE/okf-cache}"
+  dir="${dir:-${TMPDIR:-/tmp}/claude-box-okf-${UID:-0}}"
+  c="$dir/${doc//\//%}"
+  if [ ! "$c" -nt "$doc" ]; then
+    mkdir -p "$dir" 2>/dev/null || true
+    { python3 "$OKF_PY" dump "$doc" > "$c.$$" && mv -f "$c.$$" "$c"; } || rm -f "$c.$$"
+  fi
+  printf '%s\n' "$c"
+}
+
 task_field() {
-  awk -v k="$2" '
-    NR == 1 && $0 == "---" { next }
-    $0 == "---" { exit }
-    index($0, k ":") == 1 {
-      v = substr($0, length(k) + 2)
-      sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
-      q = substr(v, 1, 1)
-      if (length(v) > 1 && (q == "\"" || q == "'"'"'") && substr(v, length(v), 1) == q)
-        v = substr(v, 2, length(v) - 2)
-      print v; exit
-    }
-  ' "$1" 2>/dev/null
+  local c; c="$(okf_cache "$1")"
+  [ -n "$c" ] && [ -f "$c" ] || return 0
+  awk -F'\t' -v k="$2" '($1 == "S" || $1 == "R" || $1 == "M") && $2 == k { print $3; exit }' "$c"
 }
 
 # Items of a YAML flow array, one per line. The PM writes these across MULTIPLE lines
@@ -3801,83 +3796,10 @@ task_field() {
 # A single-line `awk -F': *'` on that yields "[" — which is how a blocking question got
 # rendered to the user as a bare bracket, and how an emptiness check nearly passed for the
 # wrong reason. Read the whole array.
-fm_list_items() {
-  local file="$1" key="$2"
-  python3 - "$file" "$key" <<'PY_LIST'
-import re, sys
-path, key = sys.argv[1], sys.argv[2]
-try:
-    text = open(path, errors="replace").read()
-except OSError:
-    raise SystemExit(0)
-# Frontmatter only: the body may legitimately mention the key in prose. Split on the
-# CLOSING DELIMITER LINE, not on every "---" in the file — an answered question contains
-# " --- " by design, and splitting on that truncated the frontmatter and hid every field
-# after the first answer.
-front = text
-if text.startswith("---"):
-    match_end = re.search(r"^---[ \t]*$", text[3:], re.M)
-    front = text[3:3 + match_end.start()] if match_end else text[3:]
-match = re.search(r"^%s:[ 	]*(.*?)$" % re.escape(key), front, re.M)
-if not match:
-    raise SystemExit(0)
-rest = front[match.start(1):]
-if not rest.lstrip().startswith("["):
-    value = match.group(1).strip()
-    if value:
-        print(value)
-        raise SystemExit(0)
-    # A BLOCK list: `key:` on its own line, then indented `- item` lines. The
-    # project-manager writes criteria this way because they are long, and reading only the
-    # flow form counted them as zero — which silently disabled autonomy promotion (a task
-    # with criteria looked unrefined) and hid open questions from `harness answer`.
-    for line in front[match.end():].splitlines():
-        if line.strip() and not line[:1].isspace():
-            break                       # dedented: the next frontmatter key
-        item = line.strip()
-        if not item.startswith("- "):
-            continue
-        item = item[2:].strip()
-        if item[:1] in "\"'" and item[-1:] == item[:1] and len(item) > 1:
-            item = item[1:-1]
-        if item:
-            print(item)
-    raise SystemExit(0)
-depth, buf = 0, []
-for ch in rest:
-    if ch == "[":
-        depth += 1
-        if depth == 1:
-            continue
-    elif ch == "]":
-        depth -= 1
-        if depth == 0:
-            break
-    buf.append(ch)
-inner = "".join(buf)
-# Split on commas that are not inside quotes.
-items, cur, quote = [], "", None
-for ch in inner:
-    if quote:
-        if ch == quote:
-            quote = None
-        cur += ch
-    elif ch in "\"'":
-        quote = ch
-        cur += ch
-    elif ch == ",":
-        items.append(cur)
-        cur = ""
-    else:
-        cur += ch
-items.append(cur)
-for item in items:
-    item = item.strip().strip("\n").strip()
-    if item[:1] in "\"'" and item[-1:] == item[:1]:
-        item = item[1:-1]
-    if item:
-        print(item)
-PY_LIST
+fm_list_items() {  # <doc> <key> — one item per line; a scalar value prints as one item
+  local c; c="$(okf_cache "$1")"
+  [ -n "$c" ] && [ -f "$c" ] || return 0
+  awk -F'\t' -v k="$2" '$2 == k && ($1 == "L" || ($1 == "S" && $3 != "")) { print $3 }' "$c"
 }
 
 fm_list_count() { fm_list_items "$1" "$2" | grep -c . || true; }

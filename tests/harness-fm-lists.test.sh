@@ -122,4 +122,40 @@ autonomy_promote gated >/dev/null 2>&1
 assert_eq "gated mode promotes nothing" \
   "$(task_status "$INST/projects/demo/tasks/g1.md")" "draft"
 
+# --- one reader: the helpers read and write through okf.py --------------------------
+# The awk reader stripped outer quotes only, kept a trailing comment, and cut a value at its
+# second ': '; set_task_field replaced one line, so a block list left its old items behind.
+F="$INST/projects/demo/tasks/okf.md"
+cat > "$F" <<'EOF'
+---
+type: Task
+title: "say \"hi\""
+qa: approved  # verdict
+description: a: b
+pr:
+  - https://github.com/o/r/pull/1
+generated: { by: lead-dev/opus, at: "2026-12-05T10:00:00Z" }
+---
+body
+EOF
+assert_eq "an escaped quote is read as YAML reads it" "$(task_field "$F" title)" 'say "hi"'
+assert_eq "a trailing comment is not part of the value" "$(task_field "$F" qa)" "approved"
+assert_eq "a value with a second ': ' is read whole" "$(fm_field "$F" description 2>/dev/null)" "a: b"
+assert_contains "a flow map is returned as its text" "$(task_field "$F" generated)" "by: lead-dev/opus"
+set_task_field "$F" pr '[ "https://github.com/o/r/pull/2" ]'
+assert_eq "set_task_field replaces a whole block list" "$(fm_list_items "$F" pr)" "https://github.com/o/r/pull/2"
+assert_fails "and leaves no old item behind" grep -q 'pull/1' "$F"
+set_task_field "$F" qa changes-requested
+assert_eq "a value changed in the same second is read fresh" "$(task_field "$F" qa)" "changes-requested"
+
+# A tick calls these helpers hundreds of times; reading through okf.py may cost at most twice
+# what the awk reader did.
+awk_field() { awk -v k="$2" 'NR==1&&$0=="---"{next} $0=="---"{exit} index($0,k":")==1{print substr($0,length(k)+3);exit}' "$1"; }
+t0=$(python3 -c 'import time;print(time.time())')
+for i in $(seq 1 300); do awk_field "$F" qa >/dev/null; done
+t1=$(python3 -c 'import time;print(time.time())')
+for i in $(seq 1 300); do task_field "$F" qa >/dev/null; done
+t2=$(python3 -c 'import time;print(time.time())')
+assert_ok "300 reads cost at most twice the awk reader" python3 -c "import sys; a=$t1-$t0; b=$t2-$t1; print(f'awk {a:.2f}s okf {b:.2f}s'); sys.exit(0 if b <= 2*a + 0.2 else 1)"
+
 summary
