@@ -514,6 +514,26 @@ def normalise(path: str) -> tuple:
     return moved, left
 
 
+# Host bookkeeping, not content: a change to these alone does not move `generated.at` (OKF §5.2).
+BOOKKEEPING = ("box", "started_at", "generated", "attempts", "status")
+
+
+def content_hash(path: str) -> str:
+    """A fingerprint of a document's meaningful content: its body and every non-bookkeeping key."""
+    import hashlib
+    import json
+    doc = read(path)
+    keep = {k: v for k, v in doc.fields.items() if k not in BOOKKEEPING}
+    return hashlib.sha256((json.dumps(keep, sort_keys=True) + "\n" + doc.body).encode()).hexdigest()
+
+
+def stamp(path: str, actor: str, at: str = "") -> None:
+    """Record who made the current content and when (OKF §5.2)."""
+    import datetime
+    at = at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    set_key(path, "generated", {"by": actor, "at": at})
+
+
 MIGRATED_BY = "process:claude-box-migrate"
 
 
@@ -662,6 +682,12 @@ def main(argv: list[str]) -> int:
             print("nothing to migrate: the panel is already OKF v0.3")
         else:
             print(f"{'would migrate' if dry else 'migrated'} {len(changed)} file(s)")
+        return 0
+    if cmd == "content-hash" and len(argv) == 2:
+        print(content_hash(argv[1]))
+        return 0
+    if cmd == "stamp" and len(argv) == 3:
+        stamp(argv[1], argv[2])
         return 0
     if cmd == "dump" and len(argv) == 2:
         for line in dump(argv[1]):

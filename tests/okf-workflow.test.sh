@@ -63,4 +63,39 @@ assert_ok "an unmigrated panel is refused" test "$rc" -ne 0
 assert_contains "with the command that fixes it" "$out" "claude-box harness migrate-okf"
 printf -- '---\nokf_version: "0.3"\n---\n# Panel\n' > "$INST/index.md"
 
+# --- provenance: generated is stamped only where the author is known -----------------
+make_repo demo-repo >/dev/null
+cat > "$SANDBOX/hook.sh" <<'HOOK'
+#!/usr/bin/env bash
+[ -f "$SANDBOX/hook-writes" ] || exit 0
+while IFS='|' read -r glob doc op value; do
+  [ -n "$glob" ] || continue
+  # shellcheck disable=SC2254
+  case "$1" in $glob) ;; *) continue ;; esac
+  case "$op" in
+    __append) printf '%s\n' "$value" >> "$doc" ;;
+    __copy)   cp "$value" "$doc" ;;
+  esac
+done < "$SANDBOX/hook-writes"
+HOOK
+chmod +x "$SANDBOX/hook.sh"
+export CLAUDE_BOX_FAKE_HOOK="$SANDBOX/hook.sh" SANDBOX
+doc "$T/p1.md" Task "x-workflow: ready" "target_repo: demo-repo"
+printf '%s\n' "*-software-engineer-p1|$T/p1.md|__append|a line the box wrote" > "$SANDBOX/hook-writes"
+run_role_sync software-engineer projects/demo/tasks/p1.md demo-repo "do it" >/dev/null 2>&1
+assert_contains "a box that changes its task document is its author" "$(task_field "$T/p1.md" generated)" "by: software-engineer/sonnet"
+doc "$T/p2.md" Task "x-workflow: ready" "target_repo: demo-repo"
+: > "$SANDBOX/hook-writes"
+run_role_sync software-engineer projects/demo/tasks/p2.md demo-repo "do it" >/dev/null 2>&1
+assert_eq "a run that changes only bookkeeping stamps nothing" "$(task_field "$T/p2.md" generated)" ""
+doc "$SANDBOX/new-task.md" Task "x-workflow: draft" "target_repo: demo-repo" "acceptance_criteria: [ \"x\" ]"
+printf '%s\n' "*-pm-new*|$T/n1.md|__copy|$SANDBOX/new-task.md" > "$SANDBOX/hook-writes"
+"$CB" harness new "$INST" "draft something" --repo demo-repo >/dev/null 2>&1
+assert_contains "a document the drafting box creates is its own" "$(task_field "$T/n1.md" generated)" "by: project-manager/opus"
+doc "$T/q1.md" Task "x-workflow: draft" 'open_questions: [ "Q1: which region?" ]'
+mkdir -p "$INSTANCE_STATE"; printf 'octo\n' > "$INSTANCE_STATE/gh-login"
+answer_write "$T/q1.md" 1 "eu-central-1" >/dev/null 2>&1
+assert_contains "an answer you write is yours" "$(task_field "$T/q1.md" generated)" "by: \"human:octo\""
+rm -f "$T"/p*.md "$T"/n1.md "$T"/q1.md
+
 summary

@@ -135,6 +135,19 @@ class WriteCases(unittest.TestCase):
         self.assertEqual(okf.read(p).findings, [])
 
 
+class LogCases(unittest.TestCase):
+    def test_log_entry_lands_under_todays_heading_newest_first(self):
+        fx = Fixture()
+        p = fx.write("log.md", "# Activity log\n\nNewest first.\n\n## 2026-12-01\n\n* old\n")
+        okf.add_log_entry(p, "**Update**: new", "2026-12-05")
+        okf.add_log_entry(p, "**Update**: newer", "2026-12-05")
+        text = text_of(p)
+        self.assertLess(text.index("## 2026-12-05"), text.index("## 2026-12-01"))
+        self.assertLess(text.index("newer"), text.index("* **Update**: new\n"))
+        self.assertEqual(text.count("## 2026-12-05"), 1)
+        self.assertFalse(text.startswith("---"))
+
+
 class LifecycleCases(unittest.TestCase):
     def test_derive_status(self):
         table = [

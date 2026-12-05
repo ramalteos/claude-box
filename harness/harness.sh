@@ -540,6 +540,17 @@ inflight_count() {
 # The board column (OKF v0.3 keeps `status` for lifecycle). set_workflow writes it and the
 # lifecycle it implies, in one okf.py call.
 task_status() { task_field "$1" x-workflow; }
+
+# OKF provenance: `generated` names who made a document's current content. Stamped only where the
+# author is known: a box for the documents it owns, the drafting box for documents it creates, and
+# you for your answers (your GitHub login when the harness has cached it).
+stamp_generated() { python3 "$OKF_PY" stamp "$1" "$2" 2>/dev/null || true; }
+content_hash() { python3 "$OKF_PY" content-hash "$1" 2>/dev/null || true; }
+human_actor() {
+  local login=""
+  [ -n "${INSTANCE_STATE:-}" ] && [ -s "$INSTANCE_STATE/gh-login" ] && login="$(head -n 1 "$INSTANCE_STATE/gh-login")"
+  printf 'human:%s\n' "${login:-${USER:-unknown}}"
+}
 set_workflow() { python3 "$OKF_PY" set-workflow "$1" "$2"; }
 
 # A task's identity, used as the in-flight marker filename and therefore as the
@@ -2156,6 +2167,10 @@ project nobody can cancel.")
   echo "exit $(cat "$INSTANCE_STATE/exits/$name" 2>/dev/null || echo unknown) — full output: $log"
   echo
   local created; created="$(comm -13 "$before" "$after")"
+  local newdoc pm_actor; pm_actor="project-manager/$(role_model project-manager)"
+  while IFS= read -r newdoc; do
+    [ -n "$newdoc" ] && stamp_generated "$INSTANCE/$newdoc" "$pm_actor"
+  done <<< "$created"
   local why; why="$(box_failure_reason "$log" "$(cat "$INSTANCE_STATE/exits/$name" 2>/dev/null || true)")"
   if [ -z "$created" ] && [ -n "$why" ]; then
     echo "the drafting box did not do the work: $why"
@@ -2196,7 +2211,7 @@ project nobody can cancel.")
 # tool should do, so this rewrites the item in place and leaves the formatting alone.
 answer_write() {
   local file="$1" index="$2" answer="$3"
-  python3 - "$file" "$index" "$answer" <<'PY_ANSWER'
+  python3 - "$file" "$index" "$answer" <<'PY_ANSWER' || return $?
 import re, sys
 path, index, answer = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 text = open(path, errors="replace").read()
@@ -2279,6 +2294,7 @@ else:
 
 open(path, "w").write(front[:a] + replacement + front[b:] + body)
 PY_ANSWER
+  stamp_generated "$file" "$(human_actor)"
 }
 
 # Where a prompt reads its reply from. NOT stdin: the task list arrives on stdin, and a
@@ -3740,10 +3756,12 @@ Follow your role definition and the executor rules in your system prompt. Report
   verdict_snapshot > "$vbefore"
   printf '%s\t%s\n' "$role" "$INSTANCE/$task" > "$vowners"
   [ "$role" = qa-reviewer ] && pr_heads "$INSTANCE/$task" > "$vheads"
+  local chash; chash="$(content_hash "$INSTANCE/$task")"
   run_box_bg "$name" isolated "$log" "$INSTANCE_STATE/exits/$name" "${claude_args[@]}"
   wait_for_box "$name" "$INSTANCE_STATE/exits/$name" "$log" || true
   code="$(cat "$INSTANCE_STATE/exits/$name" 2>/dev/null || echo unknown)"
   verdict_guard "$vbefore" "$vowners" "$role"
+  [ "$(content_hash "$INSTANCE/$task")" = "$chash" ] || stamp_generated "$INSTANCE/$task" "$role/$model"
   [ "$role" = qa-reviewer ] && approval_settle "$INSTANCE/$task" "$vheads"
   rm -f "$vbefore" "$vowners" "$vheads"
   risk_label "$INSTANCE/$task" || true
