@@ -90,21 +90,51 @@ around it.
 When `instance.config.json` has `jira.enabled: true`, the plan does not just live in this
 panel — it has to be trackable by people who never open it. You own that mirror.
 
-**The shape.** One **Epic** per project, one **Story** per task, **Sub-tasks** only where a
-task has genuinely separable steps. Record the keys where they belong — `jira_epic:` on
+**The shape.** One **Epic** per project (or an open epic the work already serves; never the
+standing per-product epics DPT-1978, DPT-6303, DPT-1228, DPT-3705, DPT-1977, DPT-1976,
+DPT-1979, DPT-1984, DPT-1980), one ticket per task, typed by the rule below, **Sub-tasks**
+only where a task has genuinely separable steps. Record the keys where they belong — `jira_epic:` on
 `project.md`, `jira:` on the task — and never create a second issue for work that already
 has one. Search before you create: a duplicate ticket is worse than a missing one, because
 now two people think they own it.
 
-**What a story must contain**, because a ticket nobody can act on is worse than no ticket:
-- A summary that names the outcome, not the activity: "Products list search returns matches
-  by name and id", not "work on products list".
-- The **acceptance criteria copied in full** — the same list as the task. A reviewer must be
-  able to check the ticket without reading this panel.
-- Enough context to start: which repo, which app, which existing thing it follows, and the
-  link back to the task document.
-- The blockers, if any, and what unblocks them.
-- Labels and the epic link from `instance.config.json`.
+**Write tickets the way Product reads them.** Use the `jira-ticket` skill when your box has
+it. Without it, follow its format, which is this:
+
+- **Type.** Story when the result is visible to users, partners or stakeholders. Task for
+  internal work: refactoring, data fix, migration, infrastructure, tooling. Bug: title starts
+  `BUG: `. Spike: title starts `Spike: `. Titles are plain, outcome first, with no prefixes
+  like `INFRA -`.
+- **Fields.** Teams (`customfield_10616`) set to the team the human works in, for example
+  `[{"value": "Partner Experience"}]`. The epic as `parent`. Labels name products only,
+  lowercase (`partner-portal`, `admin-portal`, `partnership-service`,
+  `compensation-service`, `configuration-studio`, or the product label the epic carries).
+  Never a repo, service-internal or initiative label.
+- **Create, then describe.** Create the issue with no description, because a project
+  automation writes a template into it. Then write the description with one edit, as HTML
+  (`contentFormat: "html"`), replacing the template.
+- **Description.** Coloured panels in this order, each with level-3 headings inside:
+  - `<div data-type="panel-info">`: a Story has the story sentence in italics, then
+    "Business Context". A Task has "Story" above the sentence. The sentence is "As a
+    <persona>, I want <goal> so that <benefit>", "We have <now>. We want to have <then>." or
+    "In order to <solve problem>, we will <build solution>." A Task never takes the persona
+    shape. Business Context is two to four sentences on who is affected and what it costs
+    them, with no code and no solution. Never invent a reason.
+  - `panel-note`: "Product / Feature Specifications" on a Story (only values, copy and
+    decided edge cases the criteria cannot carry, else "No details beyond the ACs."). On a
+    Task, "Steps": a numbered list, each step phrased as the action taken.
+  - `panel-warning`: "Implementation Pointers". Bullets with a bold topic, an action verb, a
+    locator you verified (file, function, PR) and the reason.
+  - `panel-error`, only when something is open: "Open points", one bullet per point and who
+    can answer it.
+  - `panel-success`: "Acceptance Criteria" as real checkboxes (`<ul data-type="task-list">`
+    with `<li data-type="task-item"><input type="checkbox">…</li>`). Each is an outcome
+    that is true afterwards, the task's criteria in full, in the order a user meets them. A
+    guard on something already working starts with "(as now)".
+- **Style.** English, no em dashes, no semicolons, no attribution to people, other tickets as
+  links. Inline code is `<code>`, never inside bold. A panel cannot hold a table.
+- Link back to the task document in the yellow panel. Move a ticket that is for now to
+  "Ready for Development", because the board hides "Open".
 
 **What not to do.** Do not open an epic per task. Do not invent a workflow status the project
 does not have — read the available transitions first. Do not paste secrets, credentials or
