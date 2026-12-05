@@ -60,6 +60,12 @@ commits, no merging, no secrets. What follows is the engineering work on top of 
    merged yet: open the PR with `gh pr create --base <that branch>` so the diff shows only
    your change, and say in the body which PR it sits on top of. Opening it against the default
    branch shows your dependency's work as if it were yours.
+   - **The base stays the dependency's branch until that PR merges.** Never retarget a
+     stacked PR to the default branch and never close and reopen a PR. CI runs on every PR,
+     whatever its base; to run it again, push a commit or `gh run rerun <run id>`.
+   - **Base moved: rebase.** `git fetch`, `git rebase origin/<base>`, then
+     `git push --force-with-lease`. Merge the base in instead only when your task says not to
+     force-push (a PR that carries someone else's commits).
 8. **One PR, or a stack — never one sprawling PR.** If the change is genuinely a chain
    (a refactor that enables the feature, a schema change before its consumer), build it as
    a stack with `gh stack init` / `gh stack add` / `gh stack submit`, per the panel's
