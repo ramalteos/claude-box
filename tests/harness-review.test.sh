@@ -109,7 +109,7 @@ for s in specs:
             who = who.rstrip("+")
             kind = "Bot" if who == "coderabbitai" or who.endswith("[bot]") else "User"
             if signed:
-                text += "\n\n— claude-box agent <!-- claude-box:agent -->"
+                text += "\n\n— me-dev <!-- claude-box:agent -->"
             return {"author": {"login": who, "__typename": kind}, "body": text,
                     "url": url + ("" if n == 0 else "-r%d" % n),
                     "createdAt": "2026-01-01T00:%02d:00Z" % n}
@@ -247,7 +247,7 @@ review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "an unsigned reply is not an agent's answer" "$rc" "0"
 
 gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells. - ANSWERED-BODY" \
-          "C:me:2026-01-02T00:00:00Z:Re the trailers: kept on purpose. — claude-box agent <!-- claude-box:agent -->"
+          "C:me:2026-01-02T00:00:00Z:Re the trailers: kept on purpose. — me-dev <!-- claude-box:agent -->"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "a review body answered by a later PR comment from our account is answered" "$rc" "1"
 gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells. - ANSWERED-BODY" \
@@ -260,11 +260,12 @@ assert_contains "the implementer is told to sign every reply" "$msg" "<!-- claud
 assert_contains "and that unsigned comments from our account are the owner's" "$msg" "without that signature"
 case "$msg" in *"a human decides"*) fail "a declined finding is left for a human" ;;
                *) ok "a declined finding is settled by the agent, not left for a human" ;; esac
-# The signature names the agent that wrote it, so the owner can tell who answered.
-assert_contains "the dev agent signs as the dev agent" "$(review_message "$SANDBOX/f.txt" lead-dev)" "— claude-box dev agent <!-- claude-box:agent -->"
-assert_contains "a software-engineer is a dev agent too" "$(review_message "$SANDBOX/f.txt" software-engineer)" "— claude-box dev agent"
-assert_contains "every box is told its own signature: qa" "$(role_system_prompt qa-reviewer 2>/dev/null)" "— claude-box qa agent <!-- claude-box:agent -->"
-assert_contains "every box is told its own signature: pm" "$(role_system_prompt project-manager 2>/dev/null)" "— claude-box pm agent"
+# The signature is <login>-<agent>, as other agents on these repos sign, so the owner can tell
+# who answered.
+assert_contains "the dev agent signs as the dev agent" "$(review_message "$SANDBOX/f.txt" lead-dev)" "— me-dev <!-- claude-box:agent -->"
+assert_contains "a software-engineer is a dev agent too" "$(review_message "$SANDBOX/f.txt" software-engineer)" "— me-dev <!-- claude-box:agent -->"
+assert_contains "every box is told its own signature: qa" "$(role_system_prompt qa-reviewer 2>/dev/null)" "— me-qa <!-- claude-box:agent -->"
+assert_contains "every box is told its own signature: pm" "$(role_system_prompt project-manager 2>/dev/null)" "— me-pm <!-- claude-box:agent -->"
 
 gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 1 bug; 0 misaligned; 0 smells. - **Bug**: BODY-ONLY"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?

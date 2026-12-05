@@ -429,7 +429,8 @@ EOF_TB
 }
 
 # Every agent posts on GitHub as the human's own login. The signature says which agent wrote a
-# comment; its marker (REVIEW_SIGN) is how the host tells an agent's reply from the human's.
+# comment, as `<login>-<agent>` (the way other agents on these repos sign, e.g. `cbmono-dev`);
+# its marker (REVIEW_SIGN) is how the host tells an agent's reply from the human's.
 agent_label() {
   case "$1" in
     lead-dev|software-engineer) echo dev ;;
@@ -438,7 +439,10 @@ agent_label() {
     *)                          echo "$1" ;;
   esac
 }
-agent_signature() { printf -- '— claude-box %s agent %s' "$(agent_label "$1")" "$REVIEW_SIGN"; }
+agent_signature() {
+  local login; login="$(gh_login 2>/dev/null || true)"
+  printf -- '— %s-%s %s' "${login:-claude-box}" "$(agent_label "$1")" "$REVIEW_SIGN"
+}
 
 signature_doc() {
   printf '## Signing what you post on GitHub\n\n'

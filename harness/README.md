@@ -210,8 +210,8 @@ the host keeps going:
   CodeRabbit needs no asking; it reviews a PR once it is ready.
 - `harness do` waits for the bots (`CLAUDE_BOX_REVIEW_TIMEOUT`). A tick does not wait.
 - The agents and you post as the same GitHub login. Every reply an agent posts ends with
-  `— claude-box agent <!-- claude-box:agent -->`. A comment from that login without the
-  marker is treated as yours.
+  `— <login>-<agent> <!-- claude-box:agent -->`, for example `— ramalteos-dev`, `-qa` or `-pm`.
+  A comment from that login without the marker is treated as yours.
 - A finding is one of three things:
   - an unresolved, non-outdated thread that no agent has answered since a person last
     spoke in it (you count as a person);
