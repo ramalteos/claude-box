@@ -415,6 +415,16 @@ assert_contains "and told to reply on it" "$(cat "$ARGV")" "Fixed in"
 assert_eq "the fix is reviewed again and approved" "$(task_field "$DOC" qa)" "approved"
 assert_eq "the bot is asked only about the new head" "$(cat "$SANDBOX/comments.log")" "$PR|@alteos-dave-ai review"
 
+# A task left blocked still gets the threads open on its PR: the blocked brief adds to the
+# implementer's instructions, it does not replace them.
+reset; task t1 blocked; : > "$ARGV"
+sed -i.bak 's/^qa: *$/qa:\
+blocked_reason: "waits on a human decision"/' "$T/t1.md" && rm -f "$T/t1.md.bak"
+gql 1 aaa "T:th1:0:0:coderabbitai:coderabbitai:src/a.ts:12:Guard the null"
+"$CB" harness do "$INST" --task "$TASK" --max-rounds 1 >/dev/null 2>&1
+assert_ok "a blocked task's implementer is told it was blocked" grep -q 'left BLOCKED' "$ARGV"
+assert_ok "and still handed the unanswered thread" grep -q 'discussion_th1' "$ARGV"
+
 # No threads yet: the bot is asked, the host waits for it, and what it finds goes back.
 reset; task t1 in-review; : > "$ARGV"
 gql on-comment aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells." \
@@ -494,7 +504,7 @@ assert_eq "and nobody is asked again" "$(asks)" "1"
 # A task sent back by a tick is resumed with its findings in hand.
 reset; task t1 in-progress changes-requested; : > "$ARGV"
 gql 1 aaa "T:th9:0:0:coderabbitai:coderabbitai:src/z.ts:9:Fix z"
-"$CB" harness do "$INST" --task "$TASK" --max-rounds 1 >/dev/null 2>&1
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 1 2>&1)"; printf "%s\n" "$out" > "$SANDBOX/../blocked-out.txt"
 assert_ok "an in-progress task's implementer gets the open threads" grep -q 'discussion_th9' "$ARGV"
 
 # --- harness tick ---------------------------------------------------------------

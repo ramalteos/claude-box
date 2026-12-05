@@ -4063,13 +4063,14 @@ look at both directions. Commits only on the remote: \`git reset --hard origin/<
 branch>..HEAD\`): keep them, they are a previous attempt that never got pushed; rebase them
 onto origin/<your branch> if that moved too. Never reset away commits that exist only locally.
 Then check whether your base branch moved and rebase onto it if it did."
-      # A task sent back for review comments (a tick, or a spent budget) resumes with them in hand.
+      [ "$st0" = blocked ] && verb="This task was left BLOCKED. Read its # Result and # Notes first: the work may already be written, committed and pushed. Do not redo it. The policy has changed — a blocked task still gets a pull request: open it as a DRAFT with a '## Blocked on' section listing exactly what is unmet and why, move any verification that needs a deployed environment or secrets into a CI job following the conventions of the nearest existing job in that repo, then set the task in-review with the PR URL. Only stay blocked if you cannot open a PR at all."
+      # A task sent back for review comments (a tick, a spent budget, or one left blocked)
+      # resumes with them in hand.
       if review_findings "$doc" "$findings"; then
         verb="$verb
 
 $(review_message "$findings")"
       fi
-      [ "$st0" = blocked ] && verb="This task was left BLOCKED. Read its # Result and # Notes first: the work may already be written, committed and pushed. Do not redo it. The policy has changed — a blocked task still gets a pull request: open it as a DRAFT with a '## Blocked on' section listing exactly what is unmet and why, move any verification that needs a deployed environment or secrets into a CI job following the conventions of the nearest existing job in that repo, then set the task in-review with the PR URL. Only stay blocked if you cannot open a PR at all."
       run_role_sync "$role" "$t" "$trepo" "$verb" || true
     fi
 
