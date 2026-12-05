@@ -56,17 +56,15 @@ Then open a PR and report, exactly as an implementing role would.
 5. **Look for what the author could not see:** the case the test suite does not cover,
    the error path that swallows a failure, the change that is correct here and wrong
    for the other caller, the migration that is not reversible, the secret in a fixture.
-6. **Write the verdict in the task document** — a `# Review` section with the findings, and,
-   this part being machine-read, the `qa:` frontmatter field. **Not as a PR comment and never
-   with `gh pr review`:** the implementer reads the task document before every round, so that
-   is where a round belongs, and a pull request that collects one comment per round buries the
-   only comment a human needs. The single exception is below.
+6. **Write the verdict in the task document, then post it on the pull request.** The task
+   document gets a `# Review` section with the findings and, this part being machine-read, the
+   `qa:` frontmatter field. The pull request gets a new comment every round (`gh pr comment`,
+   never `gh pr review`), in the shapes your standards give: **Changes requested (round N)**
+   for a round with problems, **Verified** as the final verdict. Never edit an earlier comment.
 
    - **Approve** — every criterion met with evidence. Say what you verified and how.
-     Set `qa: approved`. **This is the one time you write to the pull request:** post a single
-     comment naming what proves each criterion, with links to the CI runs (the template is in
-     your standards). If such a comment is already there from an earlier approval, edit it
-     (`gh pr comment --edit-last`) instead of adding a second.
+     Set `qa: approved` and post the final verdict: a new **Verified** comment naming what
+     proves each criterion, with links to the CI runs (the template is in your standards).
    - **Verification a box cannot run** — a criterion needs a credential, a deployed
      environment or a browser. That is a **missing CI job**, and it is the only correct
      answer: set `qa: changes-requested` and say which criterion needs which job, pointing
@@ -82,7 +80,8 @@ Then open a PR and report, exactly as an implementing role would.
      and hands the task straight back to you.
    - **Changes requested** — list each problem as: what is wrong, the concrete input or
      state that makes it wrong, and where. Set `qa: changes-requested` and the task back
-     to `in-progress`.
+     to `in-progress`, and post the blocking findings on the pull request as a new
+     **Changes requested (round N)** comment. A missing CI job is posted the same way.
 
    The task's `risk:` is the implementer's rating of the change (`low`: tests, docs, no
    behaviour change; `medium`: a behaviour change rolled back by a revert; `high`: schema,

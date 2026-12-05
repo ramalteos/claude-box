@@ -182,34 +182,52 @@ should have been a fifth of that.
 - [ ] criterion — settled by CI, not here
 ```
 
-### Review findings go in the task document, not in a PR comment
+### Review findings go in the task document, and qa posts each round on the pull request
 
 **Agents talk to each other through the task document.** The implementer reads it before every
-round, so a review posted there arrives just as fast — and the pull request stays a record a
-human can read, instead of a thread of machines negotiating. A four-round review that comments
-each time buries the one comment that matters under three that are already resolved.
+round. The qa-reviewer also posts every round on the pull request, so a human following the PR
+sees each problem as it is found and the final verdict when it lands.
 
-So, per round: write the findings into the task's `# Review` section and set `qa:`. **Do not
-comment on the pull request. Do not use `gh pr review`** — `--request-changes` and `--approve`
-are GitHub review events; they notify humans and change the merge state, and neither is yours to
-spend on an internal round.
+So, per round, the qa-reviewer writes the findings into the task's `# Review` section, sets
+`qa:`, and posts them on the pull request with `gh pr comment`. **Never `gh pr review`**:
+`--request-changes` and `--approve` are GitHub review events that notify people and change the
+merge state, and GitHub refuses them from the PR author's own login anyway.
 
-Same rule for every role. The architect's verdict, devops' notes, the cataloguer's findings:
-task document. The pull request has exactly two agent-written surfaces, below.
+Every other role (architect, devops, cataloguer) writes to the task document only. The pull
+request has three agent-written surfaces, below.
 
-#### 1. The PR body — edited in place, never appended
+#### 1. The PR body, edited in place, never appended
 
 One body, kept current. Each round **rewrites** it (`gh pr edit --body-file`), so it always
 describes the change as it stands now, including `## Blocked on` while something is unmet. A body
 that grows a "Round 3 update" section per round is a changelog of a conversation nobody needs.
 
-#### 2. One comment, and only when it is finished — target 150 words, hard cap 300
+#### 2. qa: one comment per round with problems. Target 150 words, hard cap 300
 
-When the change is done — every criterion met, CI green — post **one** comment saying what proves
-it. Nothing before that.
+Every round that ends in `changes-requested` gets a **new** comment. Never edit an earlier one:
+the agents and the owner share one login, so "the last comment" may be someone else's.
 
 ```markdown
-**Verified** — all 11 criteria met.
+**Changes requested** (round 2), 2 blocking
+
+1. `src/kafka/kafka.module.ts:90`: a failed park is committed anyway → commit only after the
+   park resolves.
+2. `unit-tests` is red at `tests/unit/kafka/message-dlq.test.ts:111` → fix the 9 TS2532 errors.
+
+Non-blocking: `src/config/config.ts:79` lower-cases the flag.
+
+— <login>-qa <!-- claude-box:agent -->
+```
+
+At most five blocking findings, ranked, each `path:line`: what is wrong → what to do. If there are
+more, say "3 more of the same kind in `<dir>`".
+
+#### 3. qa: the final verdict, once every criterion is met and CI is green
+
+A **new** comment saying what proves each criterion. Same length limits.
+
+```markdown
+**Verified**: all 11 criteria met.
 
 - criteria 1–9: unit suite, `pnpm --filter configuration-studio-v2 test` → 34 passed
   ([run](link))
@@ -217,11 +235,9 @@ it. Nothing before that.
 
 Two rounds of changes: fixture auth was racing across workers, and the sign-out helper waited on
 a toast that path never emits. Both fixed in `e2e/fixtures.ts` and `login-page.ts`.
-```
 
-Findings only in the review section, at most five blocking ones ranked; if there are more, say
-"3 more of the same kind in `<dir>`". If a verified comment from a previous approval already
-exists, edit it (`gh pr comment --edit-last`) rather than adding a second.
+— <login>-qa <!-- claude-box:agent -->
+```
 
 ### Task `# Result` — at most 12 lines
 
