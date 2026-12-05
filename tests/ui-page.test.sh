@@ -176,6 +176,29 @@ PY
 )"
 assert_eq "a collapsed section reads as a clickable panel" "$css_sec" "OK"
 
+# Global styles that leaked: links were the browser's dark blue on a dark panel, the uppercase
+# section-title rule hit every <h2> in rendered markdown, and keyboard focus was invisible.
+css_glob="$(python3 - "$PAGE" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+css = s[s.index('<style>'):s.index('</style>')]
+def rule(sel):
+    return " ".join(m.group(1) for m in re.finditer(
+        r'(?:^|\})\s*' + re.escape(sel) + r'\s*\{([^}]*)\}', css, re.M | re.S))
+problems = []
+if 'color: var(--accent)' not in rule('a'):
+    problems.append('links do not use the accent color')
+if re.search(r'(?:^|\})\s*h2\s*\{', css, re.M):
+    problems.append('a bare h2 rule styles every heading')
+if 'text-transform' in rule('.md h2'):
+    problems.append('markdown h2 is transformed')
+if 'outline' not in rule(':focus-visible'):
+    problems.append('no visible focus style')
+print("; ".join(problems) if problems else "OK")
+PY
+)"
+assert_eq "links, headings and focus are styled globally and correctly" "$css_glob" "OK"
+
 # --- no use-before-definition in render() --------------------------------------
 # `const` is hoisted into a temporal dead zone, so calling a helper defined further down
 # throws "Cannot access 'n' before initialization" — at runtime, in the browser, with the
