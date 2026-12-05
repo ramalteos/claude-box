@@ -4447,7 +4447,7 @@ cmd_harness_migrate_okf() {
   echo "  backup: $backup"
   # The read cache would still hold the migrated fields after a restore, whose files keep their
   # old modification times, so the way back clears it.
-  echo "  to undo: tar xzf $backup -C $INSTANCE && rm -rf $INSTANCE_STATE/okf-cache"
+  echo "  to undo: tar xzf \"$backup\" -C \"$INSTANCE\" && rm -rf \"$INSTANCE_STATE/okf-cache\""
   python3 "$OKF_PY" migrate "$INSTANCE"
   if [ "$keep_roles" = 0 ]; then
     cmd_harness_init "$INSTANCE" >/dev/null 2>&1 || note "could not refresh the roles — run: claude-box harness init $INSTANCE"

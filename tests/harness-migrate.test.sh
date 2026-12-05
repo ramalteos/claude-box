@@ -89,7 +89,7 @@ assert_contains "the panel's CLAUDE.md tells agents to set x-workflow" "$(cat "$
 assert_contains "including for a block" "$(cat "$INST/CLAUDE.md")" '`x-workflow: blocked`'
 assert_contains "and keeps everything else" "$(cat "$INST/CLAUDE.md")" "My own note."
 
-assert_contains "the way back is printed" "$out" "to undo:"
+assert_contains "the way back is printed, paths quoted for a copy and paste" "$out" "to undo: tar xzf \"$CLAUDE_BOX_STATE/harness/"
 
 # --- idempotent -------------------------------------------------------------------
 snapshot="$(cd "$INST" && find . -name '*.md' -not -path './.harness/*' | sort | xargs cat)"
