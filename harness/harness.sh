@@ -899,6 +899,12 @@ CLAUDE_BOX_REVIEW_POLL="${CLAUDE_BOX_REVIEW_POLL:-30}"
 # about an unchanged head again and again buys the same review at the same price; past the cap a
 # human decides, with Review again on the dashboard.
 CLAUDE_BOX_REVIEW_ASKS="${CLAUDE_BOX_REVIEW_ASKS:-3}"
+# Rounds of review-bot findings sent back in one `harness do`, apart from the qa rounds
+# (--max-rounds): a bot's findings do not spend the budget qa's verdicts need.
+CLAUDE_BOX_REVIEW_ROUNDS="${CLAUDE_BOX_REVIEW_ROUNDS:-10}"
+# How long `harness do` waits for a bot's usage limit to reset (or a human approval) before it
+# stops; a plan's window is five hours.
+CLAUDE_BOX_REVIEW_LIMIT_WAIT="${CLAUDE_BOX_REVIEW_LIMIT_WAIT:-21600}"
 
 review_bots() {  # → one login per line: instance.config.json "reviewBots", default alteos-dave-ai
   python3 - "$(cfg reviewBots '["alteos-dave-ai"]')" <<'PY_BOTS'
@@ -1250,17 +1256,84 @@ review_limit_report() {  # → 0 when a bot is limited
   for bot in $(review_bots); do
     until="$(review_limited "$bot")" || continue
     echo "  $bot is at its usage limit until $until — no review from it before then."
-    echo "  A human approval of the pull request lets this through; the first tick after the reset asks $bot again."
+    echo "  A human approval of the pull request lets this through; otherwise $bot is asked again after the reset."
     said=0
   done
   return "$said"
+}
+
+review_any_limited() {
+  local bot
+  for bot in $(review_bots); do review_limited "$bot" >/dev/null && return 0; done
+  return 1
+}
+
+# Until every bot's usage limit has reset or a human approves. 1 when CLAUDE_BOX_REVIEW_LIMIT_WAIT
+# ran out first.
+review_wait_limit() {  # <doc>
+  local doc="$1" deadline=$(( $(date +%s) + CLAUDE_BOX_REVIEW_LIMIT_WAIT ))
+  echo "  waiting for the reset or a human approval (at most ${CLAUDE_BOX_REVIEW_LIMIT_WAIT}s)"
+  while review_any_limited; do
+    review_approved "$doc" && return 0
+    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    sleep "$CLAUDE_BOX_REVIEW_POLL"
+  done
+  return 0
+}
+
+review_has_draft() {  # <doc> — 0 when an open PR of the task is still a draft
+  local pr
+  while IFS= read -r pr; do
+    [ -n "$pr" ] || continue
+    [ "$("$GH_BIN" pr view "$pr" --json state,isDraft --jq '.state + " draft=" + (.isDraft|tostring)' 2>/dev/null || true)" = "OPEN draft=true" ] && return 0
+  done < <(fm_list_items "$1" pr)
+  return 1
+}
+
+# The bots review only a ready PR: mark it ready once CI lets it through, waiting up to
+# CLAUDE_BOX_REVIEW_TIMEOUT. 1 when it is still a draft.
+review_ready() {  # <doc> <task> <repo>
+  local deadline=$(( $(date +%s) + CLAUDE_BOX_REVIEW_TIMEOUT ))
+  while :; do
+    pr_ready_if_finished "$2" "$3"
+    review_has_draft "$1" || return 0
+    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    sleep "$CLAUDE_BOX_REVIEW_POLL"
+  done
+}
+
+# After the bots were asked: wait for them, ask a silent or non-approving one again (within the
+# cap per head), and ride out a usage limit. 0 when there are findings to send back; 1 when the
+# head is approved or the run can do nothing more for it.
+review_until_answered() {  # <doc> <findings>
+  local doc="$1" findings="$2"
+  while :; do
+    review_findings "$doc" "$findings" && return 0
+    review_approved "$doc" && return 1
+    if review_any_limited; then
+      review_limit_report
+      review_wait_limit "$doc" && continue
+      return 1
+    fi
+    if review_pending "$doc"; then
+      review_wait "$doc" && continue
+      review_ask_again "$doc" && continue
+      echo "  no review from $(review_bot_names) after $CLAUDE_BOX_REVIEW_ASKS asks at this head —"
+      echo "  press Review again on the task in the dashboard to ask once more"
+      return 1
+    fi
+    review_ask_again "$doc" && continue
+    echo "  $(review_bot_names) has not approved the pull request at its current head, and every"
+    echo "  point raised on it is answered — press Review again on the task in the dashboard to ask once more"
+    return 1
+  done
 }
 
 review_wait() {  # <doc> — wait for the bots asked about the current heads; 1 when they never came
   local doc="$1" deadline=$(( $(date +%s) + CLAUDE_BOX_REVIEW_TIMEOUT ))
   while review_pending "$doc"; do
     if [ "$(date +%s)" -ge "$deadline" ]; then
-      note "    no review from $(review_bot_names) within ${CLAUDE_BOX_REVIEW_TIMEOUT}s — the next tick or resume checks again"
+      note "    no review from $(review_bot_names) within ${CLAUDE_BOX_REVIEW_TIMEOUT}s"
       return 1
     fi
     sleep "$CLAUDE_BOX_REVIEW_POLL"
@@ -4131,8 +4204,8 @@ $(review_message "$findings" "$role")"
       run_role_sync "$role" "$t" "$trepo" "$verb" || true
     fi
 
-    local review_force="$force_review"
-    while [ "$round" -le "$rounds" ]; do
+    local review_force="$force_review" review_round=0
+    while [ "$round" -le "$rounds" ] && [ "$review_round" -lt "$CLAUDE_BOX_REVIEW_ROUNDS" ]; do
       local st; st="$(task_status "$doc")"
       [ "$st" = in-review ] || break
       # An approved verdict is a decision, not a cache to refill. Re-reviewing an approved PR
@@ -4210,30 +4283,25 @@ criterion, and hand it back for review. Never ask a human to run anything locall
       if ! review_findings "$doc" "$findings"; then
         # The bots review only a ready PR. A task approved in an earlier run can still hold a
         # draft (CI was red or running then), and nothing marked it ready since.
-        pr_ready_if_finished "$t" "$trepo"
-        local drafted=0
+        if ! review_ready "$doc" "$t" "$trepo"; then
+          echo "  the pull request is still a draft after ${CLAUDE_BOX_REVIEW_TIMEOUT}s — the review bots are asked once it is ready"
+          break
+        fi
         if [ -n "$review_force" ] || ! review_approved "$doc"; then
-          review_request "$doc" "$review_force" || drafted=1
+          review_request "$doc" "$review_force" || true
         fi
         review_force=""
-        if [ "$drafted" = 1 ]; then
-          echo "  the pull request is still a draft — the review bots are asked once it is ready"
-          break
-        fi
-        while review_wait "$doc" && ! review_findings "$doc" "$findings" && ! review_approved "$doc"; do
-          review_limit_report && break
-          review_ask_again "$doc" && continue
-          echo "  $(review_bot_names) has not approved the pull request at its current head, and every"
-          echo "  point raised on it is answered — press Review again on the task in the dashboard to ask once more"
-          break
-        done
-        review_findings "$doc" "$findings" || break
+        review_until_answered "$doc" "$findings" || break
       fi
       echo "  review comments on the pull request — sending them back"
       review_send_back "$doc" "$findings" "harness do"
       run_role_sync "$role" "$t" "$trepo" "$(review_message "$findings" "$role")" || true
-      round=$((round + 1))
+      review_round=$((review_round + 1))
     done
+    if [ "$review_round" -ge "$CLAUDE_BOX_REVIEW_ROUNDS" ]; then
+      echo "  $CLAUDE_BOX_REVIEW_ROUNDS rounds of review-bot findings in this run — press Review again on the task"
+      echo "  in the dashboard to keep going (CLAUDE_BOX_REVIEW_ROUNDS raises the budget)"
+    fi
     # "· t5 is in-review" told you nothing about why its PR is still a draft. If review rounds
     # ran out with a verdict outstanding, that is a decision the run made — print it.
     if [ "$round" -gt "$rounds" ] && [ "$(task_field "$doc" qa)" != approved ]; then

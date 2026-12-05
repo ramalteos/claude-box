@@ -452,29 +452,35 @@ gql on-comment aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed
                    "T:dv1:0:0:alteos-dave-ai:alteos-dave-ai:src/b.ts:7:Misaligned name"
 mv "$SANDBOX/gql-on-comment.json" "$SANDBOX/on-comment.json"
 writes "*-qa-reviewer-t1|$DOC|qa|approved"
-out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 1 2>&1)"
+out="$(CLAUDE_BOX_REVIEW_ROUNDS=2 "$CB" harness do "$INST" --task "$TASK" --max-rounds 1 2>&1)"
 assert_eq "the bot is asked once qa approves" "$(asks)" "1"
 assert_ok "and its finding reaches the implementer" grep -q 'discussion_dv1' "$ARGV"
-assert_contains "a spent budget points at the dashboard's Review again" "$out" "Review again"
+assert_eq "review rounds do not spend the qa rounds: two send-backs under --max-rounds 1" \
+  "$(grep -cE -- '^claude-box-.*-software-engineer-t1(-[0-9]+)?$' "$ARGV")" "2"
+assert_contains "a spent review budget points at the dashboard's Review again" "$out" "Review again"
 
-# The bot never answers: the wait ends, the approval stands, nothing is sent back.
+# The bot never answers: it is asked again after each wait, up to the cap per head; then the run
+# stops, the approval stands, nothing is sent back.
 reset; task t1 in-review; : > "$ARGV"
 writes "*-qa-reviewer-t1|$DOC|qa|approved"
 out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 2 2>&1)"
-assert_contains "a silent bot ends the wait" "$out" "no review from alteos-dave-ai"
+assert_eq "a silent bot is asked again after the wait, up to the cap" "$(asks)" "2"
+assert_contains "then the run says so" "$out" "no review from alteos-dave-ai"
 assert_eq "and the approval stands" "$(task_field "$DOC" qa)" "approved"
 assert_fails "and the implementer is not sent anything" grep -q -- '-software-engineer-t1' "$ARGV"
 
 # --review asks again about the same head; a plain resume does not.
 gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
 "$CB" harness do "$INST" --task "$TASK" --max-rounds 2 >/dev/null 2>&1
-assert_eq "a resume does not ask about a head already asked about" "$(asks)" "1"
+assert_eq "a resume does not ask about a head already asked about" "$(asks)" "2"
 "$CB" harness do "$INST" --task "$TASK" --review --max-rounds 2 >/dev/null 2>&1
-assert_eq "--review asks again" "$(asks)" "2"
+assert_eq "--review asks again" "$(asks)" "3"
 
 # Approved in an earlier run while its PR was still a draft: marked ready, then the bot is asked.
 reset; task t1 in-review approved; : > "$ARGV"; printf 'true\n' > "$SANDBOX/draft"
 mkdir -p "$(dirname "$(approval_path "$DOC")")"; printf '%s\t%s\n' "$PR" aaa > "$(approval_path "$DOC")"
+gql on-comment aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+mv "$SANDBOX/gql-on-comment.json" "$SANDBOX/on-comment.json"
 "$CB" harness do "$INST" --task "$TASK" --max-rounds 2 >/dev/null 2>&1
 assert_eq "an approved draft is marked ready for review" "$(cat "$SANDBOX/draft")" "false"
 assert_eq "and the bot is asked about it" "$(asks)" "1"
@@ -506,13 +512,15 @@ out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
 assert_eq "it stops asking once the bot approves" "$(asks)" "1"
 case "$out" in *"has not approved"*) fail "an approval ends the asking" ;; *) ok "an approval ends the asking" ;; esac
 
-# A bot at its usage limit: no waiting, no re-asking; the task waits for a human approval.
+# A bot at its usage limit: the run waits for the reset or a human approval, at most
+# CLAUDE_BOX_REVIEW_LIMIT_WAIT, and does not ask again before the reset.
 reset; task t1 in-review; : > "$ARGV"
 gql on-comment aaa "C:alteos-dave-ai:2099-01-01T14:39:12Z:**@alteos-dave-ai review** --- @me I could not finish the review because I reached my usage limit, which resets at 3:40 PM UTC."
 mv "$SANDBOX/gql-on-comment.json" "$SANDBOX/on-comment.json"
 writes "*-qa-reviewer-t1|$DOC|qa|approved"
-out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
+out="$(CLAUDE_BOX_REVIEW_LIMIT_WAIT=2 "$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
 assert_eq "a limited bot is asked once" "$(asks)" "1"
+assert_contains "the run waits for the reset or a human approval" "$out" "waiting for the reset or a human approval"
 assert_contains "the run says why it stopped" "$out" "usage limit until 2099-01-01T15:40:00Z"
 assert_contains "and that a human approval lets it through" "$out" "A human approval of the pull request"
 "$CB" harness tick "$INST" >/dev/null 2>&1
@@ -525,7 +533,7 @@ assert_eq "and nobody is asked again" "$(asks)" "1"
 # A task sent back by a tick is resumed with its findings in hand.
 reset; task t1 in-progress changes-requested; : > "$ARGV"
 gql 1 aaa "T:th9:0:0:coderabbitai:coderabbitai:src/z.ts:9:Fix z"
-out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 1 2>&1)"; printf "%s\n" "$out" > "$SANDBOX/../blocked-out.txt"
+"$CB" harness do "$INST" --task "$TASK" --max-rounds 1 >/dev/null 2>&1
 assert_ok "an in-progress task's implementer gets the open threads" grep -q 'discussion_th9' "$ARGV"
 
 # --- harness tick ---------------------------------------------------------------

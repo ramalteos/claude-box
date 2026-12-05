@@ -227,12 +227,18 @@ the host keeps going:
   - **Not valid:** it replies with the evidence and resolves the thread itself.
   - **A question only you can answer** (product scope, a policy) stays open. Nothing waits
     on it.
-- The bots are asked until they approve the head: one that answered without approving is
-  asked again, at most `CLAUDE_BOX_REVIEW_ASKS` times per head. So is one that has not
-  answered an ask within `CLAUDE_BOX_REVIEW_TIMEOUT`.
+- `harness do` keeps going until the head is approved by every bot or by a human: findings
+  go to the implementer, qa reviews the fix, and the bots are asked about the new head.
+  - A bot that answered without approving, or did not answer within
+    `CLAUDE_BOX_REVIEW_TIMEOUT`, is asked again, at most `CLAUDE_BOX_REVIEW_ASKS` times per
+    head.
+  - A draft PR is marked ready once CI lets it through, and the run waits for that.
+  - Review-bot rounds have their own budget, `CLAUDE_BOX_REVIEW_ROUNDS`, apart from the qa
+    rounds of `--max-rounds`.
 - A bot that answers "I could not finish the review because I reached my usage limit"
-  is not asked again until the reset it names (five hours when it names none). Until then
-  the task waits for a human approval. The first tick after the reset asks again.
+  is not asked again until the reset it names (five hours when it names none). The run
+  waits for the reset (at most `CLAUDE_BOX_REVIEW_LIMIT_WAIT`) and then asks again. A human
+  approval of the PR ends the wait at once.
 - `autonomy full` merges only when every bot's latest review of the head is APPROVED, or a
   human approved it.
 
@@ -470,6 +476,8 @@ the plumbing is testable without a real Jira; probe it with one cheap run first.
 | `CLAUDE_BOX_REVIEW_TIMEOUT` | `900` | seconds `do` waits for the review bots; an ask unanswered this long is repeated |
 | `CLAUDE_BOX_REVIEW_POLL` | `30` | seconds between looks while waiting for them |
 | `CLAUDE_BOX_REVIEW_ASKS` | `3` | asks per bot per head before a human presses **review again** |
+| `CLAUDE_BOX_REVIEW_ROUNDS` | `10` | rounds of review-bot findings one `do` sends back, apart from `--max-rounds` |
+| `CLAUDE_BOX_REVIEW_LIMIT_WAIT` | `21600` | seconds `do` waits for a bot's usage limit to reset |
 | `CLAUDE_BOX_MAX_MERGES_PER_TICK` | `3` | ceiling on autonomous merges per tick |
 | `CLAUDE_BOX_AUTOREBASE` | `1` | rebase a behind PR branch with `--force-with-lease`, never over uncommitted changes |
 | `CLAUDE_BOX_MEMORY_MAX` | `8000` | character cap on the memory preamble |
