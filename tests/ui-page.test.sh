@@ -247,12 +247,17 @@ assert_ok "every .scroll container has an id" bash -c '
   [ -z "$bad" ] || { printf "%s\n" "$bad"; exit 1; }' _ "$PAGE"
 
 
-# In flight comes first: on a working panel it is the answer to "what is going on".
+# The top row answers "what needs me" and "what is running": needs you, then in flight, side by
+# side, both above the board.
 order_boxes="$(printf "%s" "$html" | grep -n 'id="sec-boxes"' | cut -d: -f1)"
 order_att="$(printf "%s" "$html" | grep -n 'id="sec-attention"' | cut -d: -f1)"
 order_board="$(printf "%s" "$html" | grep -n 'id="sec-board"' | cut -d: -f1)"
-assert_ok "in flight is above needs you" bash -c '[ "$1" -lt "$2" ]' _ "$order_boxes" "$order_att"
+assert_ok "needs you comes before in flight in the top row" bash -c '[ "$1" -lt "$2" ]' _ "$order_att" "$order_boxes"
 assert_ok "needs you is above the board" bash -c '[ "$1" -lt "$2" ]' _ "$order_att" "$order_board"
+assert_ok "in flight is above the board" bash -c '[ "$1" -lt "$2" ]' _ "$order_boxes" "$order_board"
+assert_contains "the two share a top row" "$html" '<div class="top">'
+case "$html" in *"attSection.hidden"*) fail "needs you is hidden when empty" ;; *) ok "needs you is never hidden" ;; esac
+assert_contains "needs you has an empty state" "$html" "Nothing needs you"
 
 # Every top region collapses, and the choice survives a reload.
 for sid in sec-boxes sec-attention sec-board sec-prs sec-projects; do

@@ -65,6 +65,11 @@ main { padding: 20px; max-width: 1600px; margin: 0 auto; }
 section { margin-bottom: 24px; }
 /* Two columns for the middle of the page: the things you read together, side by side.
    Collapses to one column on a narrow window. */
+/* Needs you (wider) beside In flight; one column on a narrow window. */
+.top { display: grid; gap: var(--space-4); grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; }
+.top > .sec { margin-bottom: var(--space-3); }
+.top #boxes { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1100px) { .top { grid-template-columns: minmax(0, 1fr); } }
 .cols { display: grid; gap: 20px; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); align-items: start; }
 @media (max-width: 1180px) { .cols { grid-template-columns: minmax(0, 1fr); } }
 .cols > div { min-width: 0; }
@@ -260,21 +265,20 @@ tr:hover td { background: var(--panel-2); }
 </header>
 
 <main>
-  <!-- What is happening right now, first: on a panel that is working, this is the answer to
-       "what is going on" and it changes every few seconds. Everything else is standing state. -->
-  <details class="sec" id="sec-boxes" open>
-    <summary>In flight <span class="dim" id="boxescount"></span></summary>
-    <div class="grid bounded" id="boxes"></div>
-  </details>
+  <!-- The top row answers the two questions you open the page with: what needs a decision,
+       and what is running right now. Side by side, so neither pushes the board down. -->
+  <div class="top">
+    <details class="sec" id="sec-attention" open>
+      <summary>Needs you <span class="dim" id="attentioncount"></span></summary>
+      <div class="scroll tight" id="attention"></div>
+      <p class="note">Questions: <code>claude-box harness answer</code>. Blocked tasks: read the task's <code># Result</code>.</p>
+    </details>
 
-  <!-- What needs a decision. Collapsible, and bounded: with the roles fixing their own
-       blocks this list empties on its own, and a tall list of rows nobody has to act on
-       pushed the board off the screen. -->
-  <details class="sec" id="sec-attention" open hidden>
-    <summary>Needs you <span class="dim" id="attentioncount"></span></summary>
-    <div class="scroll tight" id="attention"></div>
-    <p class="note">Questions: <code>claude-box harness answer</code>. Blocked tasks: read the task's <code># Result</code>.</p>
-  </details>
+    <details class="sec" id="sec-boxes" open>
+      <summary>In flight <span class="dim" id="boxescount"></span></summary>
+      <div class="grid bounded" id="boxes"></div>
+    </details>
+  </div>
 
   <!-- The work itself. -->
   <details class="sec" id="sec-board" open>
@@ -507,8 +511,6 @@ function render(s) {
 
   // needs you — one list, because scattered across four sections is how things get missed
   const att = s.attention;
-  const attSection = document.getElementById("sec-attention");
-  attSection.hidden = att.length === 0;
   document.getElementById("attentioncount").textContent = att.length ? `(${att.length})` : "";
   const KIND = { question: ["qa", "answer"], blocked: ["qa", "blocked"], pr: ["dev", "PR"],
                box: ["other", "box"], stalled: ["qa", "stalled"] };
@@ -531,7 +533,7 @@ function render(s) {
         </td>
         <td>${a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">open</a>` : ""}</td></tr>`;
     }).join("")}
-    </tbody></table>` : "");
+    </tbody></table>` : `<div class="empty">Nothing needs you.</div>`);
 
   // desktop notification when something new needs you
   if (window.Notification && Notification.permission === "granted") {
