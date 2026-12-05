@@ -488,16 +488,19 @@ build_run_args() {
   if [ -z "$gh_token" ] && command -v gh >/dev/null 2>&1; then
     gh_token="$(gh auth token 2>/dev/null || true)"
   fi
-  [ -n "$gh_token" ] && RUN_ARGS+=(-e "GH_TOKEN=$gh_token")
+  # A secret goes by name only: an engine's argv is readable by every user on the host
+  # (`ps`), its environment is not. `-e NAME` makes Docker and `container` alike read the
+  # value from the engine process's own environment.
+  [ -n "$gh_token" ] && { export GH_TOKEN="$gh_token"; RUN_ARGS+=(-e GH_TOKEN); }
 
   # Private npm registry (GitHub Packages): pnpm install authenticates via a token
   # that a project/.npmrc references as ${GITHUB_REGISTRY_ACCESS_TOKEN}. Forward
   # the host's value so the substitution resolves. Never created here.
   [ -n "${GITHUB_REGISTRY_ACCESS_TOKEN:-}" ] && \
-    RUN_ARGS+=(-e "GITHUB_REGISTRY_ACCESS_TOKEN=$GITHUB_REGISTRY_ACCESS_TOKEN")
+    { export GITHUB_REGISTRY_ACCESS_TOKEN; RUN_ARGS+=(-e GITHUB_REGISTRY_ACCESS_TOKEN); }
 
   # An API key, when the box is driven headlessly by something that has one.
-  [ -n "${ANTHROPIC_API_KEY:-}" ] && RUN_ARGS+=(-e "ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY")
+  [ -n "${ANTHROPIC_API_KEY:-}" ] && { export ANTHROPIC_API_KEY; RUN_ARGS+=(-e ANTHROPIC_API_KEY); }
 
   # SSH: forward the host agent so signing happens on the host and private keys
   # NEVER enter the sandbox. known_hosts is mounted read-only so host-key
