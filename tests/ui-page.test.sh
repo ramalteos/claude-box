@@ -327,6 +327,43 @@ print("; ".join(problems) if problems else "OK")
 PY
 )"
 assert_eq "board cards keep every field, group actions, fold empty columns, wrap long text" "$board_chk" "OK"
+
+# Findings of the final review, each pinned.
+review_chk="$(python3 - "$PAGE" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+css = s[s.index('<style>'):s.index('</style>')]
+b = s[s.index('// board'):s.index('// activity')]
+def rule(sel):
+    return " ".join(m.group(1) for m in re.finditer(
+        r'(?:^|\})\s*' + re.escape(sel) + r'\s*\{([^}]*)\}', css, re.M | re.S))
+problems = []
+# A folded column header must not carry a second toggle: the click bubbled to the column and
+# undid itself, so clicking READY did nothing.
+if '<h3${!items.length && !folded' not in b:
+    problems.append("a folded column header toggles twice")
+# The status pills never clip: they always have their own header row.
+if 'flex-basis: 100%' not in rule('.status') or '1560px' in css:
+    problems.append("status pills share a row and clip")
+# A long status message shortens with an ellipsis instead of widening the page.
+if 'text-overflow: ellipsis' not in rule('#refreshed') or 'function setLive(' not in s:
+    problems.append("the live pill can widen the page")
+# Long unbroken strings wrap in box cards and needs-you cells too.
+if 'overflow-wrap: anywhere' not in rule('.card') or 'overflow-wrap: anywhere' not in rule('#attention td'):
+    problems.append("long strings overflow cards or the needs-you table")
+# Hidden tabs are signalled and the selected one is scrolled into view.
+if 'mask-image' not in rule('.tabs') or 'bar.scrollLeft =' not in s:
+    problems.append("tabs past the edge are invisible")
+# Only https links become clickable PR chips: the page carries the action token.
+if '/^https:\\/\\//.test(p.url)' not in b:
+    problems.append("PR chip href is unchecked")
+# Six columns fit a 1440 px window.
+if 'min-width: 200px' not in rule('.col'):
+    problems.append("columns too wide for six at 1440 px")
+print("; ".join(problems) if problems else "OK")
+PY
+)"
+assert_eq "the final review's findings stay fixed" "$review_chk" "OK"
 assert_contains "and needs-you rows do too" "$html" 'class="tid">${esc(a.id)}'
 assert_contains "the id tag is styled" "$html" ".tid {"
 

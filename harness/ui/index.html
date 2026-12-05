@@ -38,7 +38,7 @@ header {
   position: sticky; top: 0; z-index: 10; backdrop-filter: blur(10px);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   border-bottom: 1px solid var(--line); padding: 10px 20px;
-  display: flex; align-items: center; gap: var(--space-4); flex-wrap: nowrap;
+  display: flex; align-items: center; gap: var(--space-2) var(--space-4); flex-wrap: wrap;
 }
 /* One row: brand, then status pills that scroll sideways rather than wrap, then actions. */
 .brand { display: flex; align-items: baseline; gap: var(--space-2); flex: none; min-width: 0; }
@@ -47,20 +47,15 @@ header {
   font-family: var(--mono); font-size: var(--text-sm); color: var(--ink-3);
   max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* The status pills always get their own full row under brand and actions: squeezed into
+   one row they clipped mid-word at most widths, including the FULL-autonomy warning. */
 .status {
-  display: flex; align-items: center; gap: var(--space-2); flex: 1 1 auto; min-width: 0;
-  overflow-x: auto; scrollbar-width: none;
+  display: flex; align-items: center; gap: var(--space-2); order: 3; flex: 1 1 100%;
+  flex-basis: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none;
 }
 .status::-webkit-scrollbar { display: none; }
-.actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+.actions { display: flex; align-items: center; gap: var(--space-2); flex: 0 1 auto; min-width: 0; margin-left: auto; }
 #actionbar { display: contents; }
-/* Below this width brand + actions and the status pills do not fit one row: status gets its
-   own full row instead of being clipped, and fades at the edge when it still has to scroll. */
-@media (max-width: 1560px) {
-  header { flex-wrap: wrap; row-gap: var(--space-2); }
-  .actions { margin-left: auto; }
-  .status { order: 3; flex-basis: 100%; }
-}
 @media (max-width: 1100px) {
   .status { mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
 }
@@ -81,6 +76,8 @@ section { margin-bottom: 24px; }
 .tabs {
   display: flex; gap: 2px; padding: 0 var(--space-2); border-bottom: 1px solid var(--line);
   overflow-x: auto; scrollbar-width: none;
+  /* A fade at the right edge says "more tabs this way" when they do not all fit. */
+  mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent);
 }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {
@@ -151,6 +148,12 @@ details.sec .empty { border: 0; }
   border-radius: 999px; background: var(--panel); border: 1px solid var(--line);
   font-size: 12px; color: var(--ink-2); white-space: nowrap;
 }
+/* Error text of any length lands in the live pill: it shortens, the full text is on hover. */
+.actions .pill { min-width: 0; }
+#refreshed {
+  display: inline-block; max-width: 46ch; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: bottom;
+}
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--idle); flex: none; }
 .dot.live { background: var(--ok); animation: pulse 1.8s ease-in-out infinite; }
 .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
@@ -159,8 +162,9 @@ details.sec .empty { border: 0; }
 .grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 .card {
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 14px; transition: border-color .15s ease, transform .15s ease;
+  padding: 14px; transition: border-color .15s ease, transform .15s ease; overflow-wrap: anywhere;
 }
+#attention td { overflow-wrap: anywhere; }
 .card.live { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
 .card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .badge {
@@ -185,7 +189,7 @@ button {
 button:hover { border-color: var(--accent); color: var(--accent); }
 .board { display: flex; gap: var(--space-3); align-items: flex-start; overflow-x: auto; padding: var(--space-3); }
 .col {
-  flex: 1 1 250px; min-width: 250px; background: var(--panel-2);
+  flex: 1 1 200px; min-width: 200px; background: var(--panel-2);
   border: 1px solid var(--line); border-radius: var(--radius); padding: 0 var(--space-2) var(--space-2);
   /* Columns scroll independently, so one long column cannot stretch the whole row, and the
      scrollbar stays visible so a cut-off card reads as "more below", not as missing text. */
@@ -462,6 +466,14 @@ function stripFrontmatter(text, title) {
   return lines.join("\n");
 }
 
+// The live pill: short on screen, the whole message on hover.
+function setLive(text) {
+  const el = document.getElementById("refreshed");
+  if (!el) return;
+  el.textContent = text;
+  el.title = text;
+}
+
 // Empty board columns fold to a slim strip; a click opens one until the next click.
 const expandedCols = new Set();
 function toggleCol(name) {
@@ -679,7 +691,7 @@ function render(s) {
     const folded = !items.length && !expandedCols.has(col);
     return `<div class="col${folded ? " folded" : ""}" id="col-${esc(col.replace(/[^a-z0-9]+/gi, "-"))}"${
         folded ? ` onclick="toggleCol(${jsq(col)})" title="${esc(col)}: empty, click to open"` : ""}>
-      <h3${!items.length ? ` onclick="toggleCol(${jsq(col)})" style="cursor:pointer"` : ""}><span>${esc(col)}</span><span class="count">${items.length}</span></h3>
+      <h3${!items.length && !folded ? ` onclick="toggleCol(${jsq(col)})" style="cursor:pointer" title="click to fold"` : ""}><span>${esc(col)}</span><span class="count">${items.length}</span></h3>
       ${folded ? "" : items.map(t => `<div class="task" onclick="showTask(${jsq(t.path)})">
         <div class="task-head"><span class="tid">${esc(t.id || "")}</span><span class="task-title">${esc(t.title || t.id)}</span></div>
         ${t.description ? `<div class="task-desc">${esc(t.description)}</div>` : ""}
@@ -703,7 +715,7 @@ function render(s) {
                 : `<span class="chip">${esc(t.jira)}</span>`) : ""}
             ${(t.pr_status || []).map(p => {
               const label = `PR #${esc(p.number ?? "?")}${p.isDraft ? " draft" : ""}${p.ci ? " · CI " + esc(p.ci === "skipped" ? "ran nothing" : p.ci) : ""}`;
-              return p.url
+              return p.url && /^https:\/\//.test(p.url)
                 ? `<a class="chip" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="${esc(p.ci_detail || "")}" style="color:${ciColour(p.ci)}">${label}</a>`
                 : `<span class="chip" title="${esc(p.ci_detail || "")}" style="color:${ciColour(p.ci)}">${label}</span>`;
             }).join("")}
@@ -890,9 +902,9 @@ function render(s) {
   n("logscount", s.logs.length, 40);
   n("rejectedcount", s.rejected.length);
 
-  document.getElementById("refreshed").textContent = stale
+  setLive(stale
     ? `server is older than this page (api ${s.api} vs ${API_EXPECTED}) — restart: claude-box harness ui`
-    : "live · " + new Date().toLocaleTimeString();
+    : "live · " + new Date().toLocaleTimeString());
 }
 
 // Re-rendering by innerHTML resets every scroll container to the top, so a poll landing
@@ -923,25 +935,25 @@ async function poll() {
     const res = await fetch("/api/state");
     const body = await res.json();
     if (!res.ok) {
-      badge.textContent = `server error — ${(body.errors || ["see the terminal"])[0]}`;
+      setLive(`server error — ${(body.errors || ["see the terminal"])[0]}`);
       return;
     }
     try {
       keepScroll(() => render(body));
     } catch (err) {
-      badge.textContent = `page error: ${err && err.message ? err.message : err}`;
+      setLive(`page error: ${err && err.message ? err.message : err}`);
       console.error(err);
       return;
     }
     if (body.errors && body.errors.length) {
-      badge.textContent = `partial — ${body.errors[0]}`;
+      setLive(`partial — ${body.errors[0]}`);
     }
     if (body.api === undefined) {
-      badge.textContent = "server predates this page — restart: claude-box harness ui";
+      setLive("server predates this page — restart: claude-box harness ui");
     }
   } catch (e) {
     // The server is not answering at all: it was stopped, or never started on this port.
-    badge.textContent = `no server on this port — restart: claude-box harness ui`;
+    setLive(`no server on this port — restart: claude-box harness ui`);
   }
 }
 
@@ -1289,6 +1301,11 @@ function selectTab(key) {
   for (const b of tabs) b.setAttribute("aria-selected", String(b.dataset.tab === key));
   for (const p of document.querySelectorAll(".tabpanel")) p.hidden = p.dataset.panel !== key;
   store.set("tab", key);
+  // Bring a remembered tab past the edge into the bar, without scrolling the page.
+  const bar = document.querySelector(".tabs"), sel = tabs.find(b => b.dataset.tab === key);
+  if (bar && sel && (sel.offsetLeft < bar.scrollLeft || sel.offsetLeft + sel.offsetWidth > bar.scrollLeft + bar.clientWidth - 36)) {
+    bar.scrollLeft = Math.max(0, sel.offsetLeft - 16);
+  }
 }
 document.querySelector(".tabs").addEventListener("click", (e) => {
   const b = e.target.closest(".tab");
