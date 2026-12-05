@@ -133,6 +133,29 @@ assert_contains "review again takes only a task path" \
   "$(post '{"action":"review-again","arg":"projects/../tasks/t1.md"}' "$TOKEN")" "not valid for"
 assert_contains "and a task with a pull request" \
   "$(post '{"action":"review-again","arg":"projects/demo/tasks/t1.md"}' "$TOKEN")" "no pull request"
+
+# A project-manager writes lists either way: `pr: [ url ]` or `pr:` then `  - url`. The page
+# read only the first, so a task with a block-list PR showed no PR and no criteria while a box
+# worked on it.
+cat > "$INST/projects/demo/tasks/t9.md" <<'EOF'
+---
+type: Task
+status: in-progress
+target_repo: demo-repo
+acceptance_criteria:
+  - "first criterion"
+  - 'second criterion'
+pr:
+  - https://github.com/o/demo-repo/pull/3589
+qa: changes-requested
+---
+# Context
+x
+EOF
+assert_eq "block lists in frontmatter reach the page" \
+  "$(curl -s "http://127.0.0.1:$PORT/api/state" | python3 -c 'import json,sys; t=[t for t in json.load(sys.stdin)["tasks"] if t["id"]=="t9"][0]; print(t["prs"], t["criteria"], t["qa"])')" \
+  "['https://github.com/o/demo-repo/pull/3589'] ['first criterion', 'second criterion'] changes-requested"
+rm -f "$INST/projects/demo/tasks/t9.md"
 stop_ui; sleep 1
 
 # --- marking a merge from the page --------------------------------------------

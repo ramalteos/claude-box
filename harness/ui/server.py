@@ -79,14 +79,24 @@ def frontmatter(path: Path) -> dict:
         match = re.search(r"^---[ \t]*$", text[3:], re.M)
         if match:
             front, body = text[3:3 + match.start()], text[3 + match.end():]
-    # Scalars, and flow arrays that may span lines.
-    depth, key, buf = 0, None, []
+    # Scalars, flow arrays that may span lines, and block lists ("key:" then "  - item" lines,
+    # which a project-manager writes as often as "[ … ]" — the harness reads both, so must we).
+    depth, key, buf, block = 0, None, [], None
     for line in front.splitlines():
         if depth == 0:
+            item = re.match(r"^[ \t]+-[ \t]*(.*)$", line)
+            if item and block:
+                value = item.group(1).strip()
+                if value[:1] in "\"'" and value[-1:] == value[:1] and len(value) > 1:
+                    value = value[1:-1]
+                if value:
+                    fields["lists"].setdefault(block, []).append(value)
+                continue
             m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):[ \t]*(.*)$", line)
             if not m:
                 continue
             key, value = m.group(1), m.group(2).strip()
+            block = key if not value else None
             if value.startswith("["):
                 depth = value.count("[") - value.count("]")
                 buf = [value]
