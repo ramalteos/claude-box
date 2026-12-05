@@ -80,6 +80,7 @@ assert_eq "still untouched after refused writes" "$(awk -F': *' '/^x-workflow:/{
 out="$(post '{"action":"promote","arg":"projects/demo/tasks/t1.md"}' "$TOKEN")"
 assert_contains "promote with the token works" "$out" "promoted"
 assert_eq "the task really is ready" "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$INST/projects/demo/tasks/t1.md")" "ready"
+assert_contains "and the promotion is recorded as yours" "$(cat "$INST/projects/demo/tasks/t1.md")" 'generated: { by: "human:'
 assert_contains "promoting a non-draft is refused" \
   "$(post '{"action":"promote","arg":"projects/demo/tasks/t1.md"}' "$TOKEN")" "not a draft"
 assert_contains "escaping the panel is refused" \
@@ -169,6 +170,17 @@ assert_eq "block lists in frontmatter reach the page" \
   "$(curl -s "http://127.0.0.1:$PORT/api/state" | python3 -c 'import json,sys; t=[t for t in json.load(sys.stdin)["tasks"] if t["id"]=="t9"][0]; print(t["prs"], t["criteria"], t["qa"])')" \
   "['https://github.com/o/demo-repo/pull/3589'] ['first criterion', 'second criterion'] changes-requested"
 rm -f "$INST/projects/demo/tasks/t9.md"
+
+# The board reads x-workflow, and a document whose frontmatter is not valid YAML is still
+# listed, marked with the line to fix, never skipped.
+printf -- '---\ntype: Task\nx-workflow: in-review\nstatus: draft\n---\n# Context\n' > "$INST/projects/demo/tasks/t10.md"
+printf -- '---\ntype: Task\nx-workflow: ready\ntitle: a: b\n---\n# Context\n' > "$INST/projects/demo/tasks/t11.md"
+state="$(curl -s "http://127.0.0.1:$PORT/api/state")"
+assert_eq "the board column comes from x-workflow" \
+  "$(printf '%s' "$state" | python3 -c 'import json,sys; print([t["status"] for t in json.load(sys.stdin)["tasks"] if t["id"]=="t10"][0])')" "in-review"
+assert_eq "an invalid document is listed with its line" \
+  "$(printf '%s' "$state" | python3 -c 'import json,sys; print([(t["title"], t["invalid"]) for t in json.load(sys.stdin)["tasks"] if t["id"]=="t11"][0])')" "('a: b', [4])"
+rm -f "$INST/projects/demo/tasks/t10.md" "$INST/projects/demo/tasks/t11.md"
 stop_ui; sleep 1
 
 # --- marking a merge from the page --------------------------------------------

@@ -598,7 +598,7 @@ function render(s) {
   // needs you — one list, because scattered across four sections is how things get missed
   const att = s.attention;
   document.getElementById("attentioncount").textContent = att.length ? `(${att.length})` : "";
-  const KIND = { question: ["qa", "answer"], blocked: ["qa", "blocked"], pr: ["dev", "PR"],
+  const KIND = { question: ["qa", "answer"], blocked: ["qa", "blocked"], pr: ["dev", "PR"], invalid: ["qa", "invalid"],
                box: ["other", "box"], stalled: ["qa", "stalled"] };
   setHTML("attention", att.length ? `
     <table><thead><tr><th>what</th><th>task</th><th>detail</th><th></th></tr></thead><tbody>
@@ -705,6 +705,7 @@ function render(s) {
             ${t.assignee ? `<span class="chip">${esc(t.assignee)}</span>` : ""}
           </div>
           <div class="chips">
+            ${(t.invalid || []).length ? `<span class="chip bad" title="okf.py could not read these lines">invalid frontmatter, line ${esc(t.invalid.join(", "))}</span>` : ""}
             ${t.working ? `<span class="chip ok">working</span>` : ""}
             ${t.stalled ? `<span class="chip warn">stalled</span>` : ""}
             ${t.criteria.length ? `<span class="chip">${t.criteria.length} criteria</span>` : ""}

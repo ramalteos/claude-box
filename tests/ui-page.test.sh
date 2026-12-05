@@ -364,6 +364,7 @@ print("; ".join(problems) if problems else "OK")
 PY
 )"
 assert_eq "the final review's findings stay fixed" "$review_chk" "OK"
+assert_contains "a card with invalid frontmatter says so, with the line" "$html" "invalid frontmatter, line"
 assert_contains "and needs-you rows do too" "$html" 'class="tid">${esc(a.id)}'
 assert_contains "the id tag is styled" "$html" ".tid {"
 

@@ -61,92 +61,42 @@ def read_text(path: Path, limit: int = 200_000) -> str:
         return ""
 
 
-def frontmatter(path: Path) -> dict:
-    """Parse the leading --- block of a markdown doc, plus its body.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import okf  # noqa: E402  the one OKF v0.3 reader, shared with the harness
 
-    Two things learned the hard way: the closing delimiter is a LINE of ---, not any
-    occurrence (an answered question contains " --- " by design), and `title` is a
-    frontmatter field — taking the body's first heading instead labelled every card
-    "Context", which is the conventional first heading.
+
+def frontmatter(path: Path) -> dict:
+    """A document's frontmatter through okf.py, the reader the harness uses, so the two can
+    never disagree again (a block-list PR the harness read was once invisible here).
+
+    Scalars are plain keys, lists sit under "lists", "body" is the text after the frontmatter
+    and "invalid" lists the lines okf.py could not read: the document is shown, marked, never
+    skipped. `title` falls back to the body's first real heading.
     """
-    fields: dict = {"body": "", "lists": {}}
-    try:
-        text = path.read_text(errors="replace")
-    except OSError:
-        return fields
-    front, body = "", text
-    if text.startswith("---"):
-        match = re.search(r"^---[ \t]*$", text[3:], re.M)
-        if match:
-            front, body = text[3:3 + match.start()], text[3 + match.end():]
-    # Scalars, flow arrays that may span lines, and block lists ("key:" then "  - item" lines,
-    # which a project-manager writes as often as "[ … ]" — the harness reads both, so must we).
-    depth, key, buf, block = 0, None, [], None
-    for line in front.splitlines():
-        if depth == 0:
-            item = re.match(r"^[ \t]+-[ \t]*(.*)$", line)
-            if item and block:
-                value = item.group(1).strip()
-                if value[:1] in "\"'" and value[-1:] == value[:1] and len(value) > 1:
-                    value = value[1:-1]
-                if value:
-                    fields["lists"].setdefault(block, []).append(value)
-                continue
-            m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$", line)
-            if not m:
-                continue
-            key, value = m.group(1), m.group(2).strip()
-            block = key if not value else None
-            if value.startswith("["):
-                depth = value.count("[") - value.count("]")
-                buf = [value]
-                if depth == 0:
-                    fields["lists"][key] = _flow_items("".join(buf))
-                    key = None
-            else:
-                fields[key] = value
-                key = None
+    doc = okf.read(str(path))
+    fields: dict = {"body": doc.body.strip(), "lists": {}, "invalid": sorted({f.line for f in doc.findings})}
+    for key, value in doc.fields.items():
+        if isinstance(value, list):
+            fields["lists"][key] = [okf._serialize(v) if isinstance(v, dict) else str(v) for v in value]
+        elif isinstance(value, dict):
+            fields[key] = okf._serialize(value)
         else:
-            buf.append(line)
-            depth += line.count("[") - line.count("]")
-            if depth <= 0:
-                fields["lists"][key] = _flow_items(" ".join(buf))
-                depth, key, buf = 0, None, []
-    fields["body"] = body.strip()
+            fields[key] = "" if value is None else str(value)
     if not fields.get("title"):
-        for line in body.splitlines():
+        for line in fields["body"].splitlines():
             if line.startswith("# ") and line[2:].strip().lower() not in ("context", "notes", "result"):
                 fields["title"] = line[2:].strip()
                 break
     return fields
 
 
-def _flow_items(raw: str) -> list:
-    """Items of a YAML flow array, quote-aware."""
-    inner = raw[raw.find("[") + 1:raw.rfind("]")] if "[" in raw else raw
-    items, cur, quote = [], "", None
-    for ch in inner:
-        if quote:
-            if ch == quote:
-                quote = None
-            cur += ch
-        elif ch in "\"'":
-            quote = ch
-            cur += ch
-        elif ch == ",":
-            items.append(cur)
-            cur = ""
-        else:
-            cur += ch
-    items.append(cur)
-    out = []
-    for item in items:
-        item = item.strip()
-        if item[:1] in "\"'" and item[-1:] == item[:1]:
-            item = item[1:-1]
-        if item:
-            out.append(item)
-    return out
+def human_actor() -> str:
+    """You, as OKF provenance names you: the GitHub login the harness cached, else the user."""
+    try:
+        login = (HARNESS_STATE / "gh-login").read_text().splitlines()[0].strip()
+    except (OSError, IndexError):
+        login = ""
+    return "human:" + (login or os.environ.get("USER", "unknown"))
 
 
 _BOX_CACHE: dict = {"at": 0.0, "names": [], "started": {}}
@@ -572,6 +522,17 @@ def attention(task_list: list, box_list: list) -> list:
     is a notification, not information: you still had to go and find out what happened.
     """
     items = []
+    # Frontmatter the harness could not repair: shown with the line, so it is fixed, not hidden.
+    try:
+        findings = (HARNESS_STATE / "okf-findings.tsv").read_text().splitlines()
+    except OSError:
+        findings = []
+    for row in findings:
+        parts = row.split("\t")
+        if len(parts) >= 3:
+            items.append({"kind": "invalid", "task": parts[0], "id": Path(parts[0]).stem,
+                          "title": parts[0], "detail": "invalid frontmatter at line %s: %s" % (parts[1], parts[2]),
+                          "action": "fix the line by hand; the host quotes what it can", "open": "task"})
     for task in task_list:
         for question in task["unanswered"]:
             items.append({"kind": "question", "task": task["path"], "id": task["id"],
@@ -958,6 +919,7 @@ def tasks() -> list:
             "depends_on": fields["lists"].get("depends_on", []),
             "body": redact(fields.get("body", ""))[:4000],
             "blocked_reason": redact(fields.get("blocked_reason", "")),
+            "invalid": fields.get("invalid", []),
             "jira": fields.get("jira", ""),
             "box": fields.get("box", ""),
             "started_at": fields.get("started_at", ""),
@@ -1404,7 +1366,8 @@ def do_action(name: str, arg: str) -> dict:
         text = target.read_text()
         if not re.search(r"^x-workflow:[ \t]*draft[ \t]*$", text, re.M):
             return {"ok": False, "output": "not a draft"}
-        target.write_text(re.sub(r"^x-workflow:[ \t]*draft[ \t]*$", "x-workflow: ready", text, count=1, flags=re.M))
+        okf.set_key(str(target), "x-workflow", "ready")
+        okf.stamp(str(target), human_actor())
         return {"ok": True, "output": "promoted %s" % arg}
     if not cmd:
         if name not in SUPPORTED_ACTIONS:
