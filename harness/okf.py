@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from dataclasses import dataclass, field
 
@@ -380,6 +381,42 @@ def set_key(path: str, key: str, value) -> None:
     _write(path, lines)
 
 
+def delete_key(path: str, key: str) -> None:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    doc = parse(text, path)
+    if key not in doc.spans:
+        return
+    lines = text.split("\n")
+    start, end = doc.spans[key]
+    del lines[start:end]
+    _write(path, lines)
+
+
+def add_log_entry(path: str, entry: str, date: str) -> None:
+    """Add one bullet under `## <date>`, newest date first (OKF §9). The heading is created above
+    the first existing date heading when absent; a log.md that does not exist is created."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().split("\n")
+    except OSError:
+        lines = ["# Activity log", ""]
+    heading = f"## {date}"
+    bullet = f"* {entry}"
+    if heading in lines:
+        i = lines.index(heading) + 1
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+        lines[i:i] = [bullet]
+    else:
+        first = next((i for i, line in enumerate(lines) if re.match(r"^## \d{4}-\d{2}-\d{2}", line)), len(lines))
+        block = [heading, "", bullet, ""]
+        if first > 0 and lines[first - 1].strip():
+            block.insert(0, "")
+        lines[first:first] = block
+    _write(path, lines)
+
+
 def fix(path: str) -> list:
     """Quote plain values that break the subset when the repair is unambiguous. Returns the
     findings it could not repair."""
@@ -477,6 +514,85 @@ def normalise(path: str) -> tuple:
     return moved, left
 
 
+MIGRATED_BY = "process:claude-box-migrate"
+
+
+def _text(path: str) -> str:
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def _migrate_one(path: str, at_root: bool) -> list:
+    """Convert one file to v0.3 on a temp copy; returns notes (empty when nothing changes) and
+    leaves the converted text in `path + .okf-migrate`."""
+    name = os.path.basename(path)
+    tmp = path + ".okf-migrate"
+    shutil.copyfile(path, tmp)
+    notes = []
+    doc = read(tmp)
+    if name == "log.md":
+        if doc.has_frontmatter:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(doc.body.lstrip("\n"))
+            notes.append("frontmatter removed (log.md carries none)")
+        return notes
+    if name == "index.md":
+        if at_root:
+            if doc.fields.get("okf_version") != "0.3":
+                set_key(tmp, "okf_version", "0.3")
+                notes.append('okf_version "0.3"')
+            if not doc.fields.get("title"):
+                set_key(tmp, "title", "Control panel")
+            if not doc.fields.get("description"):
+                set_key(tmp, "description", "Projects, tasks, objectives and knowledge that the claude-box harness works from.")
+        return notes
+    if not doc.has_frontmatter:
+        return notes
+    before = _text(path)
+    fix(tmp)
+    if _text(tmp) != before:
+        notes.append("values quoted to parse as YAML")
+    doc = read(tmp)
+    doc_type = str(doc.fields.get("type") or "")
+    status = doc.fields.get("status")
+    if doc_type in WORKFLOW_TYPES:
+        moved, _ = normalise(tmp)
+        if moved:
+            notes.append(f"status {moved!r} -> x-workflow, status {derive_status(doc_type, moved)!r}")
+    elif doc_type and isinstance(status, str) and status and status not in LIFECYCLE:
+        set_key(tmp, "status", derive_status(doc_type, status))
+        notes.append(f"status {status!r} -> {derive_status(doc_type, status)!r}")
+    doc = read(tmp)
+    if doc_type and "timestamp" in doc.fields:
+        if not doc.fields.get("generated"):
+            set_key(tmp, "generated", {"by": MIGRATED_BY, "at": str(doc.fields["timestamp"])})
+        delete_key(tmp, "timestamp")
+        notes.append("timestamp -> generated")
+    return notes
+
+
+def migrate(root: str, dry_run: bool, date: str) -> list:
+    """Convert a panel to v0.3. Returns [(relative path, [notes])] for the files that change."""
+    root = os.path.abspath(root)
+    changed = []
+    for path, at_root in _bundle_files(root):
+        tmp = path + ".okf-migrate"
+        try:
+            notes = _migrate_one(path, at_root)
+            if _text(path) != _text(tmp):
+                changed.append((os.path.relpath(path, root), notes or ["reformatted"]))
+                if not dry_run:
+                    os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    if changed and not dry_run:
+        add_log_entry(os.path.join(root, "log.md"),
+                      f"**Update**: Migrated the panel to OKF v0.3 ({len(changed)} files): the board "
+                      "column is x-workflow, status is OKF lifecycle, timestamp became generated.", date)
+    return changed
+
+
 # --- CLI --------------------------------------------------------------------------------
 
 
@@ -534,6 +650,18 @@ def main(argv: list[str]) -> int:
             if f.key in ("", argv[2]) or f.key.startswith(argv[2] + "."):
                 print(f"okf: {f}", file=sys.stderr)
         _print_value(doc.fields.get(argv[2]))
+        return 0
+    if cmd == "migrate" and len(argv) >= 2:
+        dry = "--dry-run" in argv[2:]
+        import datetime
+        today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        changed = migrate(argv[1], dry, today)
+        for rel, notes in changed:
+            print(f"  {rel}: {'; '.join(notes)}")
+        if not changed:
+            print("nothing to migrate: the panel is already OKF v0.3")
+        else:
+            print(f"{'would migrate' if dry else 'migrated'} {len(changed)} file(s)")
         return 0
     if cmd == "dump" and len(argv) == 2:
         for line in dump(argv[1]):

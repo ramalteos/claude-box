@@ -4352,6 +4352,49 @@ request, and do not restate the task." || true
 #
 # The result is also compatible with an ai-bridge instance, so `harness tick` works
 # against either: same frontmatter fields, same statuses, same two human gates.
+# Convert a panel to OKF v0.3 once: the board column moves to x-workflow with status derived from
+# it, timestamp becomes generated, the root index declares 0.3, values are quoted where YAML needs
+# it, and every other key is left exactly as it was. A backup of the documents is written first,
+# a second run changes nothing, and it refuses while a harness or a box is working the panel.
+cmd_harness_migrate_okf() {
+  local inst="" dry=0 keep_roles=0 ts backup boxes
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run)    dry=1; shift ;;
+      --keep-roles) keep_roles=1; shift ;;
+      --instance|--panel) inst="${2:-}"; shift 2 ;;
+      -*) die "unknown flag for 'harness migrate-okf': $1" ;;
+      *)  inst="$1"; shift ;;
+    esac
+  done
+  local CB_OKF_GUARD=off
+  resolve_instance "$inst"
+  if [ "$dry" = 1 ]; then
+    echo "migrate-okf (dry run) — $INSTANCE"
+    python3 "$OKF_PY" migrate "$INSTANCE" --dry-run
+    return 0
+  fi
+  boxes="$(engine_running_boxes 2>/dev/null | grep "^claude-box-h-$INSTANCE_SLUG-" || true)"
+  [ -z "$boxes" ] || die "boxes are working this panel — stop them first: $(printf '%s ' $boxes)"
+  lock_acquire
+  trap 'lock_release' EXIT INT TERM
+  ts="$(date -u +%Y%m%dT%H%M%SZ)"
+  backup="$INSTANCE_STATE/okf-migrate-backup-$ts.tgz"
+  tar czf "$backup" -C "$INSTANCE" --exclude ./_wt --exclude ./.harness . \
+    || die "could not write the backup $backup — nothing was changed"
+  echo "migrate-okf — $INSTANCE"
+  echo "  backup: $backup"
+  python3 "$OKF_PY" migrate "$INSTANCE"
+  if [ "$keep_roles" = 0 ]; then
+    cmd_harness_init "$INSTANCE" >/dev/null 2>&1 || note "could not refresh the roles — run: claude-box harness init $INSTANCE"
+    echo "  roles and SCHEMA.md refreshed"
+  fi
+  echo "bundle check (OKF v0.3):"
+  python3 "$OKF_PY" check "$INSTANCE" | sed "s|$INSTANCE/||; s/^/  /" || true
+  lock_release
+  trap - EXIT INT TERM
+}
+
 cmd_harness_init() {
   local dir="" org="" email="" keep_roles=0 want_git=1
   while [ $# -gt 0 ]; do
@@ -4458,6 +4501,7 @@ harness_usage() {
 claude-box harness — role agents in boxes, over an OKF control panel
 
   claude-box harness init   [<dir>] [--org X] [--email Y] [--no-git]
+  claude-box harness migrate-okf [<panel>] [--dry-run] [--keep-roles]   convert a panel to OKF v0.3
                                                        stamp/refresh a control panel
                                                        (default: $CLAUDE_BOX_ROOT/_panel)
   claude-box harness do     [<panel>] "<what you want>"   draft -> implement -> review
@@ -4510,6 +4554,7 @@ cmd_harness() {
   [ $# -gt 0 ] && shift
   case "$sub" in
     init)          cmd_harness_init "$@" ;;
+    migrate-okf)   cmd_harness_migrate_okf "$@" ;;
     new)           cmd_harness_new "$@" ;;
     answer)        cmd_harness_answer "$@" ;;
     done)          cmd_harness_done "$@" ;;
