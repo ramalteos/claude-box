@@ -152,7 +152,7 @@ task() {  # task <id> <status> [qa]
   cat > "$T/$1.md" <<EOF
 ---
 type: Task
-status: $2
+x-workflow: $2
 assignee: software-engineer
 target_repo: demo-repo
 acceptance_criteria: [ "it works" ]

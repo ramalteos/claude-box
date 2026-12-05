@@ -39,7 +39,7 @@ name="$1"; T="$TASK_DIR/t1.md"
 write() { cat > "$T" <<EOF
 ---
 type: Task
-status: $1
+x-workflow: $1
 assignee: lead-dev
 target_repo: demo-repo
 acceptance_criteria: [ "it works" ]
@@ -79,7 +79,7 @@ assert_contains "it drafts first"        "$argv" "-pm-new"
 assert_contains "then implements"        "$argv" "-lead-dev-t1"
 assert_contains "then reviews"           "$argv" "-qa-reviewer-t1"
 assert_contains "and stops at the merge" "$out"  "merging is still yours"
-assert_eq "the task ends in-review" "$(awk -F': *' '/^status:/{print $2;exit}' "$TASK_DIR/t1.md")" "in-review"
+assert_eq "the task ends in-review" "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$TASK_DIR/t1.md")" "in-review"
 
 # --- a rejected review sends it back, bounded by --max-rounds ------------------
 rm -f "$TASK_DIR"/*.md "$SANDBOX/second-round"; : > "$CLAUDE_BOX_FAKE_STATE/argv.log"
@@ -108,7 +108,7 @@ export CLAUDE_BOX_FAKE_STATE="$SANDBOX/fake-fold"; mkdir -p "$CLAUDE_BOX_FAKE_ST
 cat > "$TASK_DIR/t7.md" <<'EOF'
 ---
 type: Task
-status: draft
+x-workflow: draft
 assignee: lead-dev
 target_repo: demo-repo
 acceptance_criteria: [ "it works" ]
@@ -181,7 +181,7 @@ rm -f "$TASK_DIR"/*.md
 cat > "$TASK_DIR/t8.md" <<'EOF'
 ---
 type: Task
-status: ready
+x-workflow: ready
 assignee: lead-dev
 target_repo: demo-repo
 acceptance_criteria: [ "it works" ]
@@ -224,7 +224,7 @@ assert_ok "and the implementer runs" \
 cat > "$TASK_DIR/t6.md" <<'EOF'
 ---
 type: Task
-status: ready
+x-workflow: ready
 assignee: lead-dev
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
@@ -273,7 +273,7 @@ for id in c1 c2 c3; do
 ---
 type: Task
 title: slice $id
-status: ready
+x-workflow: ready
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
 depends_on: ${deps:-[ ]}
@@ -322,7 +322,7 @@ rm -f "$TASK_DIR"/*.md
 cat > "$TASK_DIR/p1.md" <<'EOF'
 ---
 type: Task
-status: ready
+x-workflow: ready
 assignee: lead-dev
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
@@ -339,7 +339,7 @@ set_status() { python3 - "$T" "$1" "$2" <<PY
 import re, sys
 p, st, qa = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(p).read()
-s = re.sub(r"^status:.*$", "status: " + st, s, count=1, flags=re.M)
+s = re.sub(r"^x-workflow:.*$", "x-workflow: " + st, s, count=1, flags=re.M)
 if re.search(r"^qa:", s, re.M): s = re.sub(r"^qa:.*$", "qa: " + qa, s, count=1, flags=re.M)
 else: s = s.replace("pr: [", "qa: %s\npr: [" % qa, 1)
 if "pull/9" not in s: s = s.replace("pr: [ ]", 'pr: [ "https://github.com/o/demo-repo/pull/9" ]', 1)
@@ -366,7 +366,7 @@ rm -f "$SANDBOX/rejected-once"; : > "$CLAUDE_BOX_FAKE_STATE/argv.log"
 cat > "$TASK_DIR/p1.md" <<'EOF'
 ---
 type: Task
-status: ready
+x-workflow: ready
 assignee: lead-dev
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
@@ -389,7 +389,7 @@ rm -f "$TASK_DIR"/*.md
 cat > "$TASK_DIR/b1.md" <<'EOF'
 ---
 type: Task
-status: blocked
+x-workflow: blocked
 blocked_reason: "needs a secret nobody has granted"
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
@@ -412,7 +412,7 @@ rm -f "$TASK_DIR"/*.md
 cat > "$TASK_DIR/to1.md" <<'EOF'
 ---
 type: Task
-status: in-progress
+x-workflow: in-progress
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
 pr: [ ]
@@ -420,7 +420,7 @@ pr: [ ]
 EOF
 bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set +e; resolve_instance "$2" >/dev/null 2>&1
   task_reconcile "$2/projects/auto/tasks/to1.md" timeout >/dev/null 2>&1' _ "$CB" "$INST"
-assert_contains "a timed-out task stays in-progress"   "$(grep '^status:' "$TASK_DIR/to1.md")" "in-progress"
+assert_contains "a timed-out task stays in-progress"   "$(grep '^x-workflow:' "$TASK_DIR/to1.md")" "in-progress"
 assert_ok "and records the attempt" grep -Eq '^attempts: "?1"?$' "$TASK_DIR/to1.md"
 out="$("$CB" harness do "$INST" --resume --project auto --dry-run 2>&1)"
 assert_contains "so resume still lists it" "$out" "to1.md"
@@ -429,13 +429,13 @@ assert_contains "so resume still lists it" "$out" "to1.md"
 bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set +e; resolve_instance "$2" >/dev/null 2>&1
   set_task_field "$2/projects/auto/tasks/to1.md" attempts 2
   task_reconcile "$2/projects/auto/tasks/to1.md" timeout >/dev/null 2>&1' _ "$CB" "$INST"
-assert_contains "the third timeout blocks it" "$(grep '^status:' "$TASK_DIR/to1.md")" "blocked"
+assert_contains "the third timeout blocks it" "$(grep '^x-workflow:' "$TASK_DIR/to1.md")" "blocked"
 
 # Blocked with an open PR and no reason is a review nobody moved, not a block.
 cat > "$TASK_DIR/n1.md" <<'EOF'
 ---
 type: Task
-status: blocked
+x-workflow: blocked
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
 pr: [ "https://github.com/o/r/pull/1" ]
@@ -443,7 +443,7 @@ blocked_reason: ""
 ---
 EOF
 "$CB" harness do "$INST" --resume --project auto >/dev/null 2>&1 || true
-assert_contains "normalising moves it to in-review" "$(grep '^status:' "$TASK_DIR/n1.md")" "in-review"
+assert_contains "normalising moves it to in-review" "$(grep '^x-workflow:' "$TASK_DIR/n1.md")" "in-review"
 
 # No comment inside a command substitution may contain a backtick: bash reads it as a nested
 # substitution and swallows the rest of the file.
@@ -476,7 +476,7 @@ assert_ok "the host rewrites blocked-on-human-verification into a CI instruction
 cat > "$TASK_DIR/w1.md" <<'EOF'
 ---
 type: Task
-status: blocked
+x-workflow: blocked
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
 pr: [ ]
@@ -486,16 +486,16 @@ EOF
 bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set +e; resolve_instance "$2" >/dev/null 2>&1
   task_mark_working "$2/projects/auto/tasks/w1.md" lead-dev some-box' _ "$CB" "$INST"
 assert_contains "an implementer moves a blocked task to in-progress" \
-  "$(grep '^status:' "$TASK_DIR/w1.md")" "in-progress"
+  "$(grep '^x-workflow:' "$TASK_DIR/w1.md")" "in-progress"
 assert_ok "and the stale reason is cleared" bash -c '
   grep -q '"'"'^blocked_reason: *""*$'"'"' "$1" || ! grep -q "an old attempt" "$1"' _ "$TASK_DIR/w1.md"
 
 # A reviewer reads; it must not claim the work is being built.
 bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set +e; resolve_instance "$2" >/dev/null 2>&1
-  set_task_field "$2/projects/auto/tasks/w1.md" status in-review
+  set_task_field "$2/projects/auto/tasks/w1.md" x-workflow in-review
   task_mark_working "$2/projects/auto/tasks/w1.md" qa-reviewer some-box' _ "$CB" "$INST"
 assert_contains "qa-reviewer leaves the status alone" \
-  "$(grep '^status:' "$TASK_DIR/w1.md")" "in-review"
+  "$(grep '^x-workflow:' "$TASK_DIR/w1.md")" "in-review"
 
 
 # --- an expired session stops the run, it does not blame the tasks -----------------
@@ -506,7 +506,7 @@ rm -f "$TASK_DIR"/*.md
 cat > "$TASK_DIR/a1.md" <<'EOF'
 ---
 type: Task
-status: ready
+x-workflow: ready
 assignee: lead-dev
 target_repo: demo-repo
 acceptance_criteria: [ "x" ]
@@ -525,13 +525,13 @@ out="$(CLAUDE_BOX_FAKE_HOOK="$SANDBOX/auth-hook.sh" LOGDIR="$CLAUDE_BOX_STATE/lo
        CLAUDE_BOX_ROLE_TIMEOUT=25 "$CB" harness do "$INST" --resume --project auto 2>&1)"; code=$?
 assert_contains "an auth failure stops the run" "$out" "could not authenticate"
 assert_ok "and it exits non-zero" bash -c '[ "$1" != 0 ]' _ "$code"
-assert_contains "and the task keeps the status it had" "$(grep '^status:' "$TASK_DIR/a1.md")" "ready"
+assert_contains "and the task keeps the status it had" "$(grep '^x-workflow:' "$TASK_DIR/a1.md")" "ready"
 
 # --- an approved verdict is a decision, not a cache to refill ---------------------
 cat > "$TASK_DIR/a2.md" <<'EOF'
 ---
 type: Task
-status: in-review
+x-workflow: in-review
 assignee: lead-dev
 target_repo: demo-repo
 qa: approved

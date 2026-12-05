@@ -33,7 +33,7 @@ mk() {  # mk <id> <criteria> <questions>
   cat > "$INST/projects/demo/tasks/$1.md" <<EOF
 ---
 type: Task
-status: draft
+x-workflow: draft
 target_repo: demo-repo
 acceptance_criteria: $2
 open_questions: $3
@@ -85,7 +85,7 @@ review() {  # review <id> <qa> <status> <pr-number> — replaces every task, so 
   cat > "$INST/projects/demo/tasks/$1.md" <<EOF
 ---
 type: Task
-status: $3
+x-workflow: $3
 target_repo: demo-repo
 pr: [ "https://github.com/o/demo-repo/pull/$4" ]
 qa: $2
@@ -158,7 +158,7 @@ rm -f "$INST/projects/demo/tasks/"*.md
 cat > "$INST/projects/demo/tasks/body.md" <<'EOF'
 ---
 type: Task
-status: in-review
+x-workflow: in-review
 target_repo: demo-repo
 pr: [ "https://github.com/o/demo-repo/pull/6" ]
 ---
@@ -186,7 +186,7 @@ for i in 1 2 3 4 5; do
   cat > "$INST/projects/demo/tasks/m$i.md" <<EOF
 ---
 type: Task
-status: in-review
+x-workflow: in-review
 target_repo: demo-repo
 pr: [ "https://github.com/o/demo-repo/pull/$i" ]
 qa: approved
@@ -204,11 +204,11 @@ rm -rf "$TICK_DIR"
 review child approved in-review 8
 sed -i.bak 's|^qa: approved$|qa: approved\
 depends_on: [ /projects/demo/tasks/parent.md ]|' "$INST/projects/demo/tasks/child.md"
-printf -- '---\ntype: Task\nstatus: in-review\ntarget_repo: demo-repo\nqa: approved\n---\n' > "$INST/projects/demo/tasks/parent.md"
+printf -- '---\ntype: Task\nx-workflow: in-review\ntarget_repo: demo-repo\nqa: approved\n---\n' > "$INST/projects/demo/tasks/parent.md"
 out="$(autonomy_merge full 2>&1)"
 assert_fails "a task whose dependency is not done is not merged" grep -q 'pull/8' "$SANDBOX/merged.log"
 assert_contains "and the host says what it waits for" "$out" "parent.md"
-sed -i.bak 's/^status: in-review$/status: done/' "$INST/projects/demo/tasks/parent.md"
+sed -i.bak 's/^x-workflow: in-review$/x-workflow: done/' "$INST/projects/demo/tasks/parent.md"
 autonomy_merge full >/dev/null 2>&1
 assert_ok "once the dependency is done, it merges" grep -q 'pull/8' "$SANDBOX/merged.log"
 rm -f "$INST/projects/demo/tasks/"*.bak

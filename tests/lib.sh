@@ -82,6 +82,7 @@ make_instance() {
 JSON
   printf '# Schema\n\nTask lifecycle: draft -> ready -> in-progress -> in-review -> done.\n' > "$dir/SCHEMA.md"
   printf '# Knowledge Base — index\n\n_(none yet)_\n' > "$dir/knowledge/index.md"
+  printf -- '---\nokf_version: "0.3"\n---\n# Test panel\n' > "$dir/index.md"
   local role
   for role in project-manager software-engineer qa-reviewer; do
     cat > "$dir/.claude/agents/$role.md" <<EOF
@@ -102,7 +103,8 @@ make_task() {  # make_task <instance> <id> <status>
   cat > "$inst/projects/demo/tasks/$id.md" <<EOF
 ---
 id: $id
-status: $status
+type: Task
+x-workflow: $status
 target_repo: demo-repo
 ---
 

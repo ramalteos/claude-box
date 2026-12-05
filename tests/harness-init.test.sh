@@ -25,7 +25,7 @@ assert_contains "org is filled in" "$(cat "$PANEL/instance.config.json")" '"org"
 assert_contains "reposRoot points at the root" "$(cat "$PANEL/instance.config.json")" '"reposRoot": "~/root"'
 
 # OKF: only the bundle root may carry frontmatter, and only for okf_version.
-assert_contains "the bundle root declares okf_version" "$(head -3 "$PANEL/index.md")" 'okf_version: "0.1"'
+assert_contains "the bundle root declares okf_version" "$(head -3 "$PANEL/index.md")" 'okf_version: "0.3"'
 assert_fails "the knowledge index carries no frontmatter" \
   bash -c '[ "$(head -1 "$1")" = "---" ]' _ "$PANEL/knowledge/index.md"
 assert_contains "index links are bundle-relative" "$(cat "$PANEL/index.md")" "](/SCHEMA.md)"
@@ -41,7 +41,7 @@ c = json.load(open(sys.argv[1])); c["maxAgentsInFlight"] = 9
 json.dump(c, open(sys.argv[1], "w"), indent=2)
 PY
 mkdir -p "$PANEL/projects/mine/tasks"
-printf -- '---\nstatus: draft\n---\n' > "$PANEL/projects/mine/tasks/keep.md"
+printf -- '---\nx-workflow: draft\n---\n' > "$PANEL/projects/mine/tasks/keep.md"
 printf 'HAND EDITED ROLE\n' > "$PANEL/.claude/agents/lead-dev.md"
 
 out="$("$CB" harness init "$PANEL" 2>&1)"

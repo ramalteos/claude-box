@@ -91,7 +91,7 @@ task() {  # task <id> <status> [qa] [arch]
   cat > "$T/$1.md" <<EOF
 ---
 type: Task
-status: $2
+x-workflow: $2
 assignee: software-engineer
 target_repo: demo-repo
 acceptance_criteria: [ "it works" ]
@@ -140,7 +140,7 @@ assert_eq "an architect cannot write the qa verdict" "$(task_field "$T/t2.md" qa
 cat > "$SANDBOX/forged.md" <<'EOF'
 ---
 type: Task
-status: in-review
+x-workflow: in-review
 target_repo: demo-repo
 pr: [ "https://github.com/o/demo-repo/pull/9" ]
 qa: approved

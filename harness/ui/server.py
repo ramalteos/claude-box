@@ -92,7 +92,7 @@ def frontmatter(path: Path) -> dict:
                 if value:
                     fields["lists"].setdefault(block, []).append(value)
                 continue
-            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):[ \t]*(.*)$", line)
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$", line)
             if not m:
                 continue
             key, value = m.group(1), m.group(2).strip()
@@ -757,7 +757,7 @@ def objectives() -> list:
             "file": path.name,
             "path": str(path.relative_to(INSTANCE)),
             "title": title or fields.get("title") or path.stem,
-            "status": fields.get("status", ""),
+            "status": fields.get("x-workflow", ""),
             "projects": fields["lists"].get("projects", []),
             "body": body.strip(),
         })
@@ -936,7 +936,7 @@ def tasks() -> list:
         return out
     for path in sorted(projects.glob("*/tasks/*.md")):
         fields = frontmatter(path)
-        status = fields.get("status")
+        status = fields.get("x-workflow")  # the board column; OKF `status` is lifecycle
         if not status:
             continue
         questions = [redact(q) for q in fields["lists"].get("open_questions", [])]
@@ -1103,7 +1103,7 @@ def projects() -> list:
             "path": str(path.relative_to(INSTANCE)),
             "title": fields.get("title") or slug,
             "description": fields.get("description", ""),
-            "status": fields.get("status", ""),
+            "status": fields.get("x-workflow", ""),
             "repo": fields.get("target_repo", ""),
             "jira_epic": epic,
             "tasks": len(mine),
@@ -1402,9 +1402,9 @@ def do_action(name: str, arg: str) -> dict:
         if not target.is_relative_to(INSTANCE.resolve()) or not target.is_file():
             return {"ok": False, "output": "not a task in this panel"}
         text = target.read_text()
-        if "status: draft" not in text:
+        if not re.search(r"^x-workflow:[ \t]*draft[ \t]*$", text, re.M):
             return {"ok": False, "output": "not a draft"}
-        target.write_text(text.replace("status: draft", "status: ready", 1))
+        target.write_text(re.sub(r"^x-workflow:[ \t]*draft[ \t]*$", "x-workflow: ready", text, count=1, flags=re.M))
         return {"ok": True, "output": "promoted %s" % arg}
     if not cmd:
         if name not in SUPPORTED_ACTIONS:

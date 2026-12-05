@@ -74,8 +74,8 @@ make_task "$INST" t3 ready >/dev/null
 python3 - "$INST/projects/demo/tasks/t3.md" <<'PY'
 import sys
 p = sys.argv[1]
-t = open(p).read().replace("status: ready",
-    "status: ready\ndepends_on: [ /projects/demo/tasks/t2.md ]", 1)
+t = open(p).read().replace("x-workflow: ready",
+    "x-workflow: ready\ndepends_on: [ /projects/demo/tasks/t2.md ]", 1)
 open(p, "w").write(t)
 PY
 out="$(cmd_harness_delete "$INST" --task projects/demo/tasks/t2.md -y 2>&1)"
@@ -116,7 +116,7 @@ cat > "$INST/projects/other/project.md" <<'EOF'
 ---
 type: Project
 title: Another project
-status: active
+x-workflow: active
 target_repo: demo-repo
 ---
 
@@ -127,7 +127,7 @@ cat > "$INST/projects/other/tasks/a1.md" <<'EOF'
 ---
 type: Task
 title: A task
-status: ready
+x-workflow: ready
 target_repo: demo-repo
 ---
 
@@ -151,7 +151,7 @@ mkdir -p "$INST/objectives"
 cat > "$INST/objectives/ship-it.md" <<'EOF'
 ---
 type: Objective
-status: active
+x-workflow: active
 projects: [ "/projects/demo/index.md" ]
 ---
 
@@ -170,7 +170,7 @@ cat > "$INST/projects/demo/project.md" <<'EOF'
 ---
 type: Project
 title: Demo
-status: active
+x-workflow: active
 objective: /objectives/ship-it.md
 ---
 

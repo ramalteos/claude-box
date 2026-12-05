@@ -15,7 +15,7 @@ fresh() {
   cat > "$T" <<'EOF'
 ---
 type: Task
-status: draft
+x-workflow: draft
 target_repo: demo-repo
 acceptance_criteria: [
   "it works"
@@ -76,7 +76,7 @@ rm -rf "$TICK_DIR"
 # come from a separate channel.
 fresh
 mkdir -p "$INST/projects/demo/tasks"
-printf -- '---\ntype: Task\nstatus: draft\nopen_questions: [ ]\n---\n' > "$INST/projects/demo/tasks/decoy.md"
+printf -- '---\ntype: Task\nx-workflow: draft\nopen_questions: [ ]\n---\n' > "$INST/projects/demo/tasks/decoy.md"
 printf 'eu-central-1\nyes, use data-test\n' > "$SANDBOX/answers"
 CLAUDE_BOX_TTY="$SANDBOX/answers" answer_interactively "projects/demo/tasks/q.md
 projects/demo/tasks/decoy.md" >/dev/null 2>&1
@@ -109,7 +109,7 @@ cat > "$INST/projects/demo/tasks/blk.md" <<'EOF'
 ---
 type: Task
 title: A task
-status: draft
+x-workflow: draft
 target_repo: demo-repo
 acceptance_criteria:
   - "something testable"

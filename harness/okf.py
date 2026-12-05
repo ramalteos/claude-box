@@ -448,6 +448,35 @@ def derive_status(doc_type: str, workflow: str) -> str:
             "deprecated": "deprecated"}.get(workflow, "draft")
 
 
+WORKFLOW_TYPES = ("Task", "Project", "Objective")
+LIFECYCLE = ("draft", "stable", "deprecated")
+
+
+def normalise(path: str) -> tuple:
+    """Repair what fix() can, then keep the board column and lifecycle straight: a board value
+    found in `status` (an agent's old habit) moves to `x-workflow`, and `status` is derived from
+    `x-workflow`. Returns (moved board value or None, findings fix() could not repair)."""
+    left = fix(path)
+    doc = read(path)
+    if not doc.has_frontmatter:
+        return None, left
+    doc_type = str(doc.fields.get("type") or "")
+    moved = None
+    if doc_type in WORKFLOW_TYPES:
+        workflow = doc.fields.get("x-workflow")
+        status = doc.fields.get("status")
+        if not workflow and isinstance(status, str) and status and (
+            status not in LIFECYCLE or (doc_type == "Task" and status == "draft")
+        ):
+            workflow = moved = status
+            set_key(path, "x-workflow", workflow)
+        if isinstance(workflow, str) and workflow:
+            want = derive_status(doc_type, workflow)
+            if status != want or moved:
+                set_key(path, "status", want)
+    return moved, left
+
+
 # --- CLI --------------------------------------------------------------------------------
 
 
@@ -486,11 +515,19 @@ def dump(path: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2:
+    if len(argv) < 2 and argv[:1] != ["normalise"]:
         print("usage: okf.py get|list <file> <key> | set <file> <key> <value> | "
               "set-workflow <file> <value> | fix <file> | check <bundle>", file=sys.stderr)
         return 2
     cmd = argv[0]
+    if cmd == "normalise":
+        for path in argv[1:]:
+            moved, left = normalise(path)
+            if moved:
+                print(f"{path}\tmoved\t{moved}")
+            for f in left:
+                print(f"{path}\tinvalid\t{f.line}\t{f.key}\t{f.message}")
+        return 0
     if cmd in ("get", "list") and len(argv) == 3:
         doc = read(argv[1])
         for f in doc.findings:

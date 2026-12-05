@@ -74,6 +74,12 @@ resolve_instance() {
   INSTANCE_STATE="$STATE_HOME/harness/$INSTANCE_SLUG"
   mkdir -p "$INSTANCE_STATE/ticks" "$STATE_HOME/harness/memory" \
            "$INSTANCE/.harness/intents/rejected" "$INSTANCE/.harness/pending"
+  # Panels are OKF v0.3 bundles: `status` is lifecycle and the board column is `x-workflow`.
+  # An older panel would have its board read as empty, so it is refused until migrated.
+  if [ "${CB_OKF_GUARD:-on}" != off ]; then
+    local okfv; okfv="$(task_field "$dir/index.md" okf_version 2>/dev/null || true)"
+    [ "$okfv" = "0.3" ] || die "$dir is an OKF ${okfv:-0.1} panel; this harness reads OKF v0.3 — run: claude-box harness migrate-okf $dir"
+  fi
 }
 
 # cfg <dotted.path> [default] — read instance.config.json without needing jq.
@@ -531,7 +537,10 @@ inflight_count() {
   printf '%s\n' "$n"
 }
 
-task_status() { awk -F': *' '/^status:/ { print $2; exit }' "$1" 2>/dev/null; }
+# The board column (OKF v0.3 keeps `status` for lifecycle). set_workflow writes it and the
+# lifecycle it implies, in one okf.py call.
+task_status() { task_field "$1" x-workflow; }
+set_workflow() { python3 "$OKF_PY" set-workflow "$1" "$2"; }
 
 # A task's identity, used as the in-flight marker filename and therefore as the
 # double-dispatch key. It MUST NOT collide: slugging the path and truncating it (as an
@@ -779,7 +788,7 @@ revert_promotions() {
     st_before="$(awk -F'\t' -v k="$f" '$1==k { print $2 }' "$before")"
     if [ "$st_before" = draft ] && [ "$st_after" = ready ]; then
       # Only the human promotes. Put it back and leave a trace in the tick dir.
-      sed -i.bak 's/^status: *ready/status: draft/' "$f" && rm -f "$f.bak"
+      set_workflow "$f" draft
       note "reverted an illegal draft -> ready promotion by $who in ${f#"$INSTANCE"/}"
       printf '%s\treverted draft->ready by %s\n' "${f#"$INSTANCE"/}" "$who" >> "$TICK_DIR/violations.tsv"
       reverted=$((reverted + 1))
@@ -1940,7 +1949,7 @@ autonomy_promote() {
     # Refined means: testable criteria present, and nothing waiting on a human.
     [ "$(fm_list_count "$f" acceptance_criteria)" -gt 0 ] || continue
     [ "$(fm_list_count "$f" open_questions)" -eq 0 ] || continue
-    sed -i.bak 's/^status: *draft/status: ready/' "$f" && rm -f "$f.bak"
+    set_workflow "$f" ready
     note "autonomy($mode): promoted ${f#"$INSTANCE"/}"
     printf '%s\tpromoted by host\n' "${f#"$INSTANCE"/}" >> "$TICK_DIR/autonomy.tsv"
   done
@@ -2097,7 +2106,7 @@ Create the documents for it, following SCHEMA.md and the OKF conventions in this
   instr="$instr
 - Write one task document per independently reviewable slice at /projects/<slug>/tasks/<id>.md. Prefer the smallest slice that is independently useful over one big task.
 - Fill acceptance_criteria with testable outcomes. Where a decision genuinely blocks the work and only the human can make it, add a numbered entry to open_questions instead of guessing.
-- Every task must be status: draft. You must NOT set ready — promotion is the human's gate.$jira_note
+- Every task must be x-workflow: draft. You must NOT set ready — promotion is the human's gate.$jira_note
 - Do not dispatch anything and do not write dispatch intents in this run.
 
 Finish with: what you created (paths), what you assumed, and anything you need the human to answer."
@@ -2165,7 +2174,7 @@ project nobody can cancel.")
       echo
       echo "review them, then promote what you approve:"
       printf '%s\n' "$created" | grep '/tasks/' | head -3 | while IFS= read -r t; do
-        echo "  sed -i '' 's/^status: draft/status: ready/' $INSTANCE/$t"
+        echo "  sed -i '' 's/^x-workflow: draft/x-workflow: ready/' $INSTANCE/$t"
       done
       echo
       echo "or let the harness drive them:  claude-box harness do --resume"
@@ -2596,7 +2605,7 @@ PY_RESOLVE
     fi
   fi
 
-  set_task_field "$doc" status done
+  set_workflow "$doc" done
   task_append_note "$doc" "A human marked this done on $(date +%Y-%m-%dT%H:%M:%SZ) — $evidence."
   echo "  ${target} is done ($evidence)"
   return 0
@@ -2660,7 +2669,7 @@ pr_ready_if_finished() {
   # human to a PR GitHub will refuse — and it was silent about it.
   task_merge_state "$doc" "${task#/}" "$repo"
   if [ "$PR_MERGE_STATE" = CONFLICTING ]; then
-    set_task_field "$doc" status in-progress
+    set_workflow "$doc" in-progress
     note "    $(basename "$doc"): approved but CONFLICTING against ${PR_MERGE_BASE:-its base} — left as work, not review"
     return 0
   fi
@@ -2684,7 +2693,7 @@ pr_ready_if_finished() {
     note "    marked $pr ready for review (qa approved, CI not failing)"
     case "$(task_status "$doc")" in
       (in-review) ;;
-      (*) set_task_field "$doc" status in-review ;;
+      (*) set_workflow "$doc" in-review ;;
     esac
   else
     note "    could not mark $pr ready for review"
@@ -2707,7 +2716,7 @@ task_mark_working() {
   local doc="$1" role="$2" box="$3"
   # Any role starting on untouched work moves it off the shelf.
   case "$(task_status "$doc")" in
-    (ready|draft) set_task_field "$doc" status in-progress ;;
+    (ready|draft) set_workflow "$doc" in-progress ;;
   esac
   # An implementer dispatched at a BLOCKED task — the whole point of resuming one — means
   # that task is being built right now. Leaving it blocked made the board claim nothing was
@@ -2718,7 +2727,7 @@ task_mark_working() {
     (*)
       case "$(task_status "$doc")" in
         (blocked|in-review)
-          set_task_field "$doc" status in-progress
+          set_workflow "$doc" in-progress
           [ -n "$(task_field "$doc" blocked_reason)" ] && set_task_field "$doc" blocked_reason ""
           ;;
       esac ;;
@@ -2739,7 +2748,7 @@ task_reconcile() {
   set_task_field "$doc" box ""
   # A PR exists and nobody said otherwise: it is in review, draft or not.
   if [ "$prs" -gt 0 ] && [ "$status" = in-progress ]; then
-    set_task_field "$doc" status in-review
+    set_workflow "$doc" in-review
     return 0
   fi
   # No PR and the box is gone: it is not "in progress" any more, whatever it says.
@@ -2747,7 +2756,7 @@ task_reconcile() {
     local tries; tries="$(task_field "$doc" attempts)"; tries="${tries:-0}"
     case "$tries" in (''|*[!0-9]*) tries=0 ;; esac
     case "$code" in
-      (0) set_task_field "$doc" status ready
+      (0) set_workflow "$doc" ready
           note "    no PR was opened — task returned to ready" ;;
       # A clock is not a verdict. A timeout, a stop (143) or a kill (137) says nothing about
       # whether the work is possible — the worktree still holds everything the box did — so
@@ -2757,14 +2766,14 @@ task_reconcile() {
           tries=$((tries + 1))
           set_task_field "$doc" attempts "$tries"
           if [ "$tries" -ge "$CLAUDE_BOX_TASK_ATTEMPTS" ]; then
-            set_task_field "$doc" status blocked
+            set_workflow "$doc" blocked
             set_task_field "$doc" blocked_reason "ran out of time $tries times (last: $code) without opening a pull request"
             note "    $tries timeouts with no PR — task marked blocked"
           else
             set_task_field "$doc" blocked_reason "attempt $tries ended ($code) before a PR — resumable"
             note "    box ran out of time with no PR — left in-progress, resume continues it"
           fi ;;
-      (*) set_task_field "$doc" status blocked
+      (*) set_workflow "$doc" blocked
           set_task_field "$doc" blocked_reason "the box ended ($code) without opening a pull request"
           note "    box ended $code with no PR — task marked blocked" ;;
     esac
@@ -2815,8 +2824,20 @@ clear_dead_box_markers() {
 # work, so one pass of the truth the host can see beats a human editing frontmatter.
 # Read-only about worktrees and branches — this only rewrites status fields.
 board_normalise() {
-  local scope="$1" t doc prs reason
+  local scope="$1" t doc prs reason f kind a b c
   clear_dead_box_markers
+  # OKF: repair frontmatter where the repair is unambiguous, move a board value an agent left in
+  # `status` to `x-workflow`, and derive lifecycle again. What cannot be repaired is reported
+  # and recorded for the dashboard, never skipped: a skipped task is a hidden one.
+  : > "$INSTANCE_STATE/okf-findings.tsv"
+  while IFS=$'\t' read -r f kind a b c; do
+    case "$kind" in
+      (moved)   note "  $f: board value '$a' moved from status to x-workflow" ;;
+      (invalid) note "  invalid frontmatter in $f:$a — ${c:-$b}"
+                printf '%s\t%s\t%s\n' "$f" "$a" "${c:-$b}" >> "$INSTANCE_STATE/okf-findings.tsv" ;;
+    esac
+  done < <(cd "$INSTANCE" && find "$scope" -type f -name '*.md' ! -name index.md ! -name log.md -print0 2>/dev/null \
+             | xargs -0 python3 "$OKF_PY" normalise 2>/dev/null)
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     doc="$INSTANCE/$t"
@@ -2833,7 +2854,7 @@ board_normalise() {
     # the merge gates take it from here. A box that parks it ("a human merges", "the bot has
     # not approved") stops the bot loop instead, so the host moves it back to review.
     if [ -n "$reason" ] && [ "$prs" -gt 0 ] && [ "$(task_field "$doc" qa)" = approved ]; then
-      set_task_field "$doc" status in-review
+      set_workflow "$doc" in-review
       set_task_field "$doc" blocked_reason '""'
       task_append_note "$doc" "- host $(date -u +%Y-%m-%d): was blocked (${reason}) — approved with a PR open is in review: the review bots, a human and the merge gates take it from here"
       note "  $t: approved with a PR open but blocked — moved to in-review"
@@ -2841,7 +2862,7 @@ board_normalise() {
     fi
     [ -z "$reason" ] || continue
     if [ "$prs" -gt 0 ]; then
-      set_task_field "$doc" status in-review
+      set_workflow "$doc" in-review
       note "  $t: blocked with no reason but PR open — moved to in-review"
     else
       # Phrased to match blocked_retryable: a note the host wrote is never a verdict.
@@ -3328,11 +3349,12 @@ end = text.index("\n---", 3) if text.startswith("---") else -1
 front, body = (text[:end], text[end:]) if end > 0 else (text, "")
 # Terminal states are decisions, not attempts: a task you cancelled must stay cancelled,
 # and a done task must not be rebuilt. Only in-flight attempts reset.
-status = re.search(r"^status: *(.*)$", front, re.M)
+status = re.search(r"^x-workflow: *(.*)$", front, re.M) or re.search(r"^status: *(.*)$", front, re.M)
 if status and status.group(1).strip() in ("cancelled", "done"):
     print("kept %s at %s" % (path, status.group(1).strip()))
     raise SystemExit(0)
-front = re.sub(r"^status: .*$", "status: ready", front, count=1, flags=re.M)
+front = re.sub(r"^x-workflow: .*$", "x-workflow: ready", front, count=1, flags=re.M)
+front = re.sub(r"^status: .*$", "status: draft", front, count=1, flags=re.M)
 front = re.sub(r"^assignee:.*$", "assignee:", front, count=1, flags=re.M)
 front = re.sub(r"^qa:.*$", "qa:", front, count=1, flags=re.M)
 front = re.sub(r"^pr: \[[^\]]*\]", "pr: [ ]", front, count=1, flags=re.M | re.S)
@@ -3729,7 +3751,7 @@ Follow your role definition and the executor rules in your system prompt. Report
   # Put the document back the way it was and stop the run rather than marking nine tasks
   # blocked for a reason that has nothing to do with them.
   if box_auth_failed "$log"; then
-    set_task_field "$INSTANCE/$task" status "$status_before"
+    set_workflow "$INSTANCE/$task" "$status_before"
     set_task_field "$INSTANCE/$task" box ""
     rm -f "$INSTANCE_STATE/inflight/$(task_key "$task")"
     die "the box could not authenticate — the shared Claude session is expired.
@@ -4055,7 +4077,7 @@ cmd_harness_do() {
   if [ "$mode" = gated ]; then
     echo "  autonomy is gated, so promotion is yours:"
     printf '%s\n' "$created" | while IFS= read -r t; do
-      echo "    sed -i '' 's/^status: draft/status: ready/' $INSTANCE/$t"
+      echo "    sed -i '' 's/^x-workflow: draft/x-workflow: ready/' $INSTANCE/$t"
     done
     echo "  then re-run this command, or: ./claude-box harness autonomy promote"
     return 3
@@ -4420,8 +4442,8 @@ PY_CFG
     echo
     echo "next:"
     echo "  1. \$EDITOR $dir/instance.config.json        # org, authorEmail"
-    echo "  2. write a task under $dir/projects/<slug>/tasks/<id>.md  (status: draft)"
-    echo "  3. promote it yourself:  status: draft -> ready"
+    echo "  2. write a task under $dir/projects/<slug>/tasks/<id>.md  (x-workflow: draft)"
+    echo "  3. promote it yourself:  x-workflow: draft -> ready"
     echo "  4. ./claude-box harness tick $dir --dry-run"
     echo "  5. ./claude-box harness tick $dir"
     echo

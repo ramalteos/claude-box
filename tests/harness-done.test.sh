@@ -32,7 +32,7 @@ task() {  # task <id> <status> <pr-list> — replaced each time, so no test sees
 ---
 type: Task
 title: A task
-status: $2
+x-workflow: $2
 target_repo: demo-repo
 pr: [ $3 ]
 qa: approved
@@ -108,7 +108,7 @@ project() {  # project <slug> <status>
 ---
 type: Project
 title: A project
-status: $2
+x-workflow: $2
 target_repo: demo-repo
 ---
 
@@ -121,13 +121,13 @@ project halfdone active
 cat > "$INST/projects/halfdone/tasks/a.md" <<'EOF'
 ---
 type: Task
-status: in-review
+x-workflow: in-review
 ---
 EOF
 cat > "$INST/projects/halfdone/tasks/b.md" <<'EOF'
 ---
 type: Task
-status: done
+x-workflow: done
 ---
 EOF
 out="$(cmd_harness_done projects/halfdone/project.md "$INST" 2>&1)"
@@ -140,7 +140,7 @@ project byslug paused
 cat > "$INST/projects/byslug/tasks/a.md" <<'EOF'
 ---
 type: Task
-status: cancelled
+x-workflow: cancelled
 ---
 EOF
 cmd_harness_done byslug "$INST" >/dev/null 2>&1
@@ -153,8 +153,8 @@ assert_contains "  and a fully terminal project says that" \
 assert_fails "a path outside the panel refuses" cmd_harness_done "../../../etc/hosts" "$INST"
 assert_fails "a path that is not a file refuses" cmd_harness_done "projects/demo/tasks/nope.md" "$INST"
 
-printf '%s\n' "---" "type: Objective" "status: active" "---" > "$INST/objectives/o1.md" 2>/dev/null \
-  || { mkdir -p "$INST/objectives"; printf '%s\n' "---" "type: Objective" "status: active" "---" > "$INST/objectives/o1.md"; }
+printf '%s\n' "---" "type: Objective" "x-workflow: active" "---" > "$INST/objectives/o1.md" 2>/dev/null \
+  || { mkdir -p "$INST/objectives"; printf '%s\n' "---" "type: Objective" "x-workflow: active" "---" > "$INST/objectives/o1.md"; }
 assert_fails "a document that is neither Task nor Project refuses" \
   cmd_harness_done "objectives/o1.md" "$INST"
 assert_eq "  and is left alone" "$(task_status "$INST/objectives/o1.md")" "active"

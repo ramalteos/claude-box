@@ -63,7 +63,7 @@ assert_fails "a client that hangs up leaves no traceback" grep -q Traceback "$SA
 assert_contains "a write is refused when actions are off" "$(post '{"action":"tick"}')" "actions are off"
 assert_contains "the page ships no token when actions are off" \
   "$(curl -s "http://127.0.0.1:$PORT/" | grep -c 'ACTION_TOKEN = ""')" "1"
-assert_eq "the task is untouched" "$(awk -F': *' '/^status:/{print $2;exit}' "$INST/projects/demo/tasks/t1.md")" "draft"
+assert_eq "the task is untouched" "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$INST/projects/demo/tasks/t1.md")" "draft"
 stop_ui; sleep 1
 
 # --- actions ON, but only with the token -------------------------------------
@@ -74,12 +74,12 @@ if [ -n "$TOKEN" ]; then ok "the page carries a per-start token"; else fail "the
 
 assert_contains "no token is refused" "$(post '{"action":"tick"}')" "bad token"
 assert_contains "a wrong token is refused" "$(post '{"action":"tick"}' deadbeef)" "bad token"
-assert_eq "still untouched after refused writes" "$(awk -F': *' '/^status:/{print $2;exit}' "$INST/projects/demo/tasks/t1.md")" "draft"
+assert_eq "still untouched after refused writes" "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$INST/projects/demo/tasks/t1.md")" "draft"
 
 # --- with the token, promote works and is bounded ----------------------------
 out="$(post '{"action":"promote","arg":"projects/demo/tasks/t1.md"}' "$TOKEN")"
 assert_contains "promote with the token works" "$out" "promoted"
-assert_eq "the task really is ready" "$(awk -F': *' '/^status:/{print $2;exit}' "$INST/projects/demo/tasks/t1.md")" "ready"
+assert_eq "the task really is ready" "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$INST/projects/demo/tasks/t1.md")" "ready"
 assert_contains "promoting a non-draft is refused" \
   "$(post '{"action":"promote","arg":"projects/demo/tasks/t1.md"}' "$TOKEN")" "not a draft"
 assert_contains "escaping the panel is refused" \
@@ -153,7 +153,7 @@ assert_contains "and a task with a pull request" \
 cat > "$INST/projects/demo/tasks/t9.md" <<'EOF'
 ---
 type: Task
-status: in-progress
+x-workflow: in-progress
 target_repo: demo-repo
 acceptance_criteria:
   - "first criterion"
@@ -189,7 +189,7 @@ cat > "$INST/projects/demo/tasks/merged.md" <<'EOF'
 ---
 type: Task
 title: Something you merged yourself
-status: in-review
+x-workflow: in-review
 target_repo: demo-repo
 pr: [ "https://github.com/o/demo-repo/pull/7" ]
 qa: approved
@@ -206,12 +206,12 @@ TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*ACTION_TOKEN = "\([a-f0
 assert_contains "marking done without the token is refused" \
   "$(post '{"action":"done","arg":"projects/demo/tasks/merged.md"}')" "bad token"
 assert_eq "  so the task is untouched" \
-  "$(awk -F': *' '/^status:/{print $2;exit}' "$INST/projects/demo/tasks/merged.md")" "in-review"
+  "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$INST/projects/demo/tasks/merged.md")" "in-review"
 
 out="$(post '{"action":"done","arg":"projects/demo/tasks/merged.md"}' "$TOKEN")"
 assert_contains "with the token it is marked done" "$out" "is done"
 assert_eq "  and the document says so" \
-  "$(awk -F': *' '/^status:/{print $2;exit}' "$INST/projects/demo/tasks/merged.md")" "done"
+  "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$INST/projects/demo/tasks/merged.md")" "done"
 
 assert_contains "escaping the panel is refused by the command, not the page" \
   "$(post '{"action":"done","arg":"../../../../etc/hosts.md"}' "$TOKEN")" "not a document in this panel"
@@ -221,7 +221,7 @@ cat > "$INST/projects/demo/tasks/stillopen.md" <<'EOF'
 ---
 type: Task
 title: Not merged yet
-status: in-review
+x-workflow: in-review
 target_repo: demo-repo
 pr: [ "https://github.com/o/demo-repo/pull/8" ]
 qa: approved
@@ -236,7 +236,7 @@ TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*ACTION_TOKEN = "\([a-f0
 out="$(post '{"action":"done","arg":"projects/demo/tasks/stillopen.md"}' "$TOKEN")"
 assert_contains "an unmerged PR does not stop the page marking it done" "$out" "is done"
 assert_eq "  the task is done" \
-  "$(awk -F': *' '/^status:/{print $2;exit}' "$INST/projects/demo/tasks/stillopen.md")" "done"
+  "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$INST/projects/demo/tasks/stillopen.md")" "done"
 assert_contains "  and the document records that nothing was merged" \
   "$(cat "$INST/projects/demo/tasks/stillopen.md")" "NOT every PR was merged"
 
@@ -246,7 +246,7 @@ cat > "$INST/projects/demo/project.md" <<'EOF'
 ---
 type: Project
 title: Demo
-status: active
+x-workflow: active
 target_repo: demo-repo
 ---
 EOF
@@ -256,7 +256,7 @@ assert_contains "the project row carries a path to address" \
 out="$(post '{"action":"done","arg":"projects/demo/project.md"}' "$TOKEN")"
 assert_contains "a project can be closed out from the page" "$out" "is done"
 assert_eq "  and the project document says done" \
-  "$(awk -F': *' '/^status:/{print $2;exit}' "$INST/projects/demo/project.md")" "done"
+  "$(awk -F': *' '/^x-workflow:/{print $2;exit}' "$INST/projects/demo/project.md")" "done"
 
 # --- the remaining doors ------------------------------------------------------------
 # DNS rebinding: a page on an attacker's host name resolving to 127.0.0.1 is same-origin to
@@ -280,7 +280,7 @@ cat > "$INST/objectives/o1.md" <<'EOF'
 ---
 type: Objective
 title: Ship it
-status: active
+x-workflow: active
 projects: [ "/projects/demo/index.md" ]
 ---
 EOF

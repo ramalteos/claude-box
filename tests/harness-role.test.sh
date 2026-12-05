@@ -117,7 +117,7 @@ TICK_DIR="$(mktemp -d)"
 make_task "$INST" t9 draft >/dev/null
 before="$TICK_DIR/before.tsv"; after="$TICK_DIR/after.tsv"
 status_snapshot > "$before"
-sed -i.bak 's/^status: draft/status: ready/' "$INST/projects/demo/tasks/t9.md" && rm -f "$INST/projects/demo/tasks/t9.md.bak"
+sed -i.bak 's/^x-workflow: draft/x-workflow: ready/' "$INST/projects/demo/tasks/t9.md" && rm -f "$INST/projects/demo/tasks/t9.md.bak"
 status_snapshot > "$after"
 revert_promotions "$before" "$after" "test role" >/dev/null 2>&1
 assert_eq "an illegal draft->ready is reverted" "$(task_status "$INST/projects/demo/tasks/t9.md")" "draft"
@@ -125,7 +125,7 @@ assert_contains "the violation is recorded" "$(cat "$TICK_DIR/violations.tsv")" 
 
 # A legal transition by a role must be left alone.
 status_snapshot > "$before"
-sed -i.bak 's/^status: ready/status: in-progress/' "$INST/projects/demo/tasks/t1.md" && rm -f "$INST/projects/demo/tasks/t1.md.bak"
+sed -i.bak 's/^x-workflow: ready/x-workflow: in-progress/' "$INST/projects/demo/tasks/t1.md" && rm -f "$INST/projects/demo/tasks/t1.md.bak"
 status_snapshot > "$after"
 revert_promotions "$before" "$after" "test role" >/dev/null 2>&1
 assert_eq "ready->in-progress is left alone" "$(task_status "$INST/projects/demo/tasks/t1.md")" "in-progress"
@@ -172,9 +172,9 @@ assert_contains "and what to do with partial work" "$sys" "draft pull request"
 # Substrings must survive the file's line wrapping, so keep them short.
 qa_sys="$(bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set +e; resolve_instance "$2" >/dev/null 2>&1
   role_system_prompt qa-reviewer demo-repo' _ "$CB" "$INST")"
-assert_contains "the prompt forbids per-round PR comments" "$qa_sys" "comment on the pull request"
+assert_contains "the prompt has qa post every round with problems" "$qa_sys" "gets a **new** comment"
 assert_contains "and forbids gh pr review between agents" "$qa_sys" "gh pr review"
-assert_contains "and allows one comment when it is finished" "$qa_sys" "only when it is finished"
+assert_contains "and a final verdict" "$qa_sys" "qa: the final verdict"
 assert_contains "and says the body is rewritten, not appended" "$qa_sys" "never appended"
 
 summary

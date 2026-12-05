@@ -16,7 +16,7 @@ block_task() {  # block_task <id> <status> — criteria and questions in BLOCK f
 ---
 type: Task
 title: A task
-status: $2
+x-workflow: $2
 target_repo: demo-repo
 acceptance_criteria:
   - "The first outcome, which is long enough to want its own line."
@@ -50,7 +50,7 @@ cat > "$INST/projects/demo/tasks/f1.md" <<'EOF'
 ---
 type: Task
 title: A task
-status: draft
+x-workflow: draft
 target_repo: demo-repo
 acceptance_criteria: [ "one outcome", "two outcome" ]
 open_questions: [ "Q1: which region? --- eu-central-1" ]
@@ -69,7 +69,7 @@ cat > "$INST/projects/demo/tasks/b2.md" <<'EOF'
 ---
 type: Task
 title: A task
-status: draft
+x-workflow: draft
 target_repo: demo-repo
 acceptance_criteria:
   - "only this one"
@@ -104,7 +104,7 @@ cat > "$INST/projects/demo/tasks/p2.md" <<'EOF'
 ---
 type: Task
 title: A task
-status: draft
+x-workflow: draft
 target_repo: demo-repo
 acceptance_criteria:
 open_questions: [ ]
