@@ -971,6 +971,7 @@ def annotate_next_action(task_list: list) -> None:
     a board, and the second one is the state that quietly wastes a day: a review round ended
     with changes requested, the run moved on, and the task sits there. Say which it is.
     """
+    limits = review_limits()
     working = set()
     for name in running_boxes():
         info = box_info(name)
@@ -1007,6 +1008,9 @@ def annotate_next_action(task_list: list) -> None:
         elif task["status"] == "in-review" and pr:
             if pr.get("isDraft"):
                 task["next_action"] = "draft PR — the block in its body has to clear first"
+            elif task.get("qa") == "approved" and limits:
+                task["next_action"] = "%s at its usage limit until %s — a human approval of the PR lets it through" % (
+                    ", ".join(sorted(limits)), max(limits.values()))
             elif task.get("qa") == "approved" and pr.get("ci") == "passing":
                 task["next_action"] = "qa approved and CI green (%s) — yours to merge" % (
                     pr.get("ci_detail") or "")
@@ -1265,7 +1269,7 @@ def state() -> dict:
 # A page that can ACT needs more than "it is only on localhost": any website you visit can
 # POST to 127.0.0.1 without a CORS preflight. So every write carries a token minted at
 # startup and handed to the page in its HTML — a third-party page cannot read it.
-API_VERSION = 18          # bump when the payload the page depends on changes
+API_VERSION = 19          # bump when the payload the page depends on changes
 ACTION_TOKEN = os.urandom(16).hex()
 ACTIONS_ENABLED = os.environ.get("CB_UI_ACTIONS", "0") == "1"
 # The page is read from disk on every request, but this module is not: a server started
@@ -1273,7 +1277,48 @@ ACTIONS_ENABLED = os.environ.get("CB_UI_ACTIONS", "0") == "1"
 # "unknown action". So the server advertises what it actually supports, and the page only
 # renders buttons it can honour.
 SUPPORTED_ACTIONS = ["stop", "tick", "promote", "done", "memory-accept", "memory-drop",
-                     "delete-task", "delete-project", "delete-objective", "purge-history"]
+                     "delete-task", "delete-project", "delete-objective", "purge-history",
+                     "review-again"]
+TASK_PATH = re.compile(r"^projects/[A-Za-z0-9._-]{1,80}/tasks/[A-Za-z0-9._-]{1,80}\.md$")
+REVIEW_RUNS: dict = {}    # task path → the `harness do --review` this server started for it
+
+
+def review_limits() -> dict:
+    """Review bots at their usage limit, as the harness recorded them: bot → reset (ISO, UTC)."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    out = {}
+    folder = HARNESS_STATE / "review-limits"
+    for f in sorted(folder.iterdir()) if folder.is_dir() else []:
+        until = read_text(f, 100).strip()
+        if until > now:
+            out[f.name] = until
+    return out
+
+
+def review_again(path: str) -> dict:
+    """`harness do --task <path> --review`, left running: the review bots are asked about the
+    PR's current head again and what they find goes back to the implementer. That takes minutes
+    to an hour, far longer than a request, so the run is started detached and logs to a file."""
+    task = task_by_key(path)
+    if task.get("path") != path:
+        return {"ok": False, "output": "not a task in this panel"}
+    if not task.get("prs"):
+        return {"ok": False, "output": "this task has no pull request to review"}
+    running = REVIEW_RUNS.get(path)
+    if running is not None and running.poll() is None:
+        return {"ok": False, "output": "a review run for this task is already going"}
+    probe = [dict(task)]
+    annotate_next_action(probe)
+    if probe[0]["working"]:
+        return {"ok": False, "output": "a box is working this task — press it again once that box is done"}
+    log = STATE / "logs" / ("review-again-%s-%s.log" % (SLUG, re.sub(r"[^A-Za-z0-9._-]", "_", path)))
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as out:
+        REVIEW_RUNS[path] = subprocess.Popen(
+            [RUNNER, "harness", "do", str(INSTANCE), "--task", path, "--review"],
+            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    return {"ok": True, "output": "asking the review bots again; their findings go back to the "
+                                  "implementer. Log: %s" % log}
 
 
 def run_diff(task_id: str, repo: str = "") -> str:
@@ -1330,6 +1375,8 @@ def do_action(name: str, arg: str) -> dict:
         cmd = [RUNNER, "harness", "delete", str(INSTANCE), "--project", arg, "-y"]
     elif name == "delete-objective" and re.match(r"^[A-Za-z0-9._-]{1,120}\.md$", arg) and _rel_ok(arg):
         cmd = [RUNNER, "harness", "delete", str(INSTANCE), "--objective", arg, "-y"]
+    elif name == "review-again" and TASK_PATH.match(arg) and _rel_ok(arg):
+        return review_again(arg)
     elif name == "purge-history":
         # Activity, runs and logs are all the same thing on disk: diagnostics under the
         # state directory. One command clears them; the panel's documents are not touched.

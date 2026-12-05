@@ -120,7 +120,7 @@ PORT="$(free_port)"
 assert_ok "the dashboard starts" start_ui "$PORT" --actions
 adv="$(curl -s "http://127.0.0.1:$PORT/api/state" \
         | python3 -c 'import json,sys; a=json.load(sys.stdin).get("actions") or {}; print(",".join(a.get("supported") or []))')"
-for a in stop tick promote done memory-accept memory-drop; do
+for a in stop tick promote done memory-accept memory-drop review-again; do
   assert_contains "the server advertises $a" "$adv" "$a"
 done
 TOKEN="$(curl -s "http://127.0.0.1:$PORT/" | sed -n 's/.*ACTION_TOKEN = "\([a-f0-9]\{8,\}\)".*/\1/p' | head -1)"
@@ -129,6 +129,10 @@ assert_contains "an unsupported action explains itself" "$out" "does not support
 assert_contains "and names what it does support" "$out" "memory-accept"
 out="$(post '{"action":"memory-accept","arg":"not a file"}' "$TOKEN")"
 assert_contains "a bad argument is distinguished from a bad action" "$out" "not valid for"
+assert_contains "review again takes only a task path" \
+  "$(post '{"action":"review-again","arg":"projects/../tasks/t1.md"}' "$TOKEN")" "not valid for"
+assert_contains "and a task with a pull request" \
+  "$(post '{"action":"review-again","arg":"projects/demo/tasks/t1.md"}' "$TOKEN")" "no pull request"
 stop_ui; sleep 1
 
 # --- marking a merge from the page --------------------------------------------

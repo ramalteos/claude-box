@@ -81,6 +81,14 @@ commits, no merging, no secrets. What follows is the engineering work on top of 
    settle, and what a reviewer should look at hardest. Reserve `status: blocked` for when
    you could not open a PR at all.
 
+   Set `risk:` by the worst thing the change touches; the host labels the PR `risk:<level>`,
+   so do not label it yourself:
+   - `low`: tests, docs, logging, an internal refactor with no behaviour change.
+   - `medium`: a behaviour change on an existing path, a new endpoint or job, a dependency
+     bump; rolled back by reverting the PR.
+   - `high`: a schema or data migration, auth or permissions, money or commission, deletion
+     of data, infrastructure or deploy config, a shared package other services import.
+
 ## What "done" is not
 
 - Tests you did not run, or a run you invented.

@@ -1,0 +1,521 @@
+#!/usr/bin/env bash
+# Review comments left on a pull request after qa approved it — by review bots or by people —
+# are work, not decoration. The host asks the configured review bots once per head, waits for
+# them in `harness do`, and sends every unanswered thread back to the implementer, who fixes
+# it and replies on the thread. A tick does the same without waiting, and nothing merges over
+# an unanswered thread.
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+setup_sandbox
+trap teardown_sandbox EXIT
+CB="$REPO_DIR/claude-box"
+
+INST="$(make_instance)"
+make_repo demo-repo >/dev/null
+
+# A stub gh that answers from files: gh-head is the PR head, gql-<n>.json the GraphQL view of
+# PR <n>, on-comment.json replaces gql-1.json when a comment is posted (a bot that answers).
+cat > "$SANDBOX/gh" <<'GHEOF'
+#!/usr/bin/env bash
+head="$(cat "$SANDBOX/gh-head" 2>/dev/null || echo aaa)"
+fields=""; prev=""; num=""
+for a in "$@"; do
+  [ "$prev" = --json ] && fields="$a"
+  if [ "$prev" = -F ]; then case "$a" in number=*) num="${a#number=}" ;; esac; fi
+  prev="$a"
+done
+draft="$(cat "$SANDBOX/draft" 2>/dev/null || echo "${GH_DRAFT:-false}")"
+case "$1 $2" in
+  "pr ready")    printf 'false\n' > "$SANDBOX/draft"; printf '%s\n' "$3" >> "$SANDBOX/ready.log" ;;
+  "pr view")
+    case "$fields" in
+      headRefOid)                        printf '%s\n' "$head" ;;
+      state,isDraft)                     printf 'OPEN draft=%s\n' "$draft" ;;
+      baseRefName)                       printf 'main\n' ;;
+      mergeable,baseRefName)             printf 'MERGEABLE main\n' ;;
+      state,isDraft,headRefOid)          printf 'OPEN %s %s\n' "$draft" "$head" ;;
+      state,mergeable,isDraft,headRefOid) printf 'OPEN MERGEABLE draft=false head=%s\n' "$head" ;;
+      *) exit 1 ;;
+    esac ;;
+  "pr comment")
+    printf '%s|%s\n' "$3" "$5" >> "$SANDBOX/comments.log"
+    [ -f "$SANDBOX/on-comment.json" ] && mv "$SANDBOX/on-comment.json" "$SANDBOX/gql-1.json"
+    exit 0 ;;
+  "api user")    printf 'me\n' ;;
+  "api graphql")
+    f="$SANDBOX/gql-$num.json"
+    if [ -f "$f" ]; then sed -E "s/\"isDraft\": ?(true|false)/\"isDraft\": $draft/" "$f"
+    else printf '{"data":{"repository":{"pullRequest":{"headRefOid":"%s","state":"OPEN","isDraft":false,"reviewThreads":{"nodes":[]},"reviews":{"nodes":[]}}}}}\n' "$head"; fi ;;
+  "pr checks")   printf 'pass\n' ;;
+  "pr merge")    printf '%s\n' "$3" >> "$SANDBOX/merged.log" ;;
+  "pr edit")     printf '%s\n' "${*:3}" >> "$SANDBOX/edits.log" ;;
+  "label create") printf '%s %s\n' "$3" "$5" >> "$SANDBOX/labels.log" ;;
+  *) exit 0 ;;
+esac
+GHEOF
+chmod +x "$SANDBOX/gh"
+export CLAUDE_BOX_GH="$SANDBOX/gh" SANDBOX
+
+# The hook plays what a box writes: `<box-name glob>|<doc>|<key>|<value>`. Key __head moves the
+# PR head; __copy copies <value> over <doc>.
+cat > "$SANDBOX/hook.sh" <<'HOOK'
+#!/usr/bin/env bash
+name="$1"
+[ -f "$SANDBOX/hook-writes" ] || exit 0
+while IFS='|' read -r glob doc key value; do
+  [ -n "$glob" ] || continue
+  # shellcheck disable=SC2254
+  case "$name" in $glob) ;; *) continue ;; esac
+  case "$key" in
+    __head) printf '%s\n' "$value" > "$SANDBOX/gh-head"; continue ;;
+    __copy) cp "$value" "$doc"; continue ;;
+  esac
+  python3 - "$doc" "$key" "$value" <<'PY'
+import re, sys
+p, k, v = sys.argv[1:4]
+t = open(p).read()
+end = t.index("\n---", 3)
+front, body = t[:end], t[end:]
+if re.search(r"^%s:" % re.escape(k), front, re.M):
+    front = re.sub(r"^%s:.*$" % re.escape(k), "%s: %s" % (k, v), front, count=1, flags=re.M)
+else:
+    front += "\n%s: %s" % (k, v)
+open(p, "w").write(front + body)
+PY
+done < "$SANDBOX/hook-writes"
+HOOK
+chmod +x "$SANDBOX/hook.sh"
+export CLAUDE_BOX_FAKE_HOOK="$SANDBOX/hook.sh"
+export CLAUDE_BOX_ROLE_TIMEOUT=30 CLAUDE_BOX_REVIEW_TIMEOUT=3 CLAUDE_BOX_REVIEW_POLL=1 CLAUDE_BOX_REVIEW_ASKS=2
+
+# gql <name> <head> [spec…] writes gql-<name>.json. Specs:
+#   T:<id>:<resolved 0|1>:<outdated 0|1>:<first author>:<replies>:<path>:<line>:<body>
+#     <replies>: "-" (or the first author again) for none, else comma-separated
+#     <login>[+][=<text>]; a trailing + signs the reply as an agent's.
+#   R:<author>:<state>:<commit>:<submitted, YYYY-MM-DDTHH:MM:SSZ>:<body>
+#   C:<author>:<created, YYYY-MM-DDTHH:MM:SSZ>:<body>          (a PR comment)
+# Reviews dated 2099 come after any ask; 2000, before it.
+gql() {
+  python3 - "$SANDBOX/gql-$1.json" "$2" "${@:3}" <<'PY'
+import json, os, sys
+out, head, specs = sys.argv[1], sys.argv[2], sys.argv[3:]
+threads, reviews, comments = [], [], []
+for s in specs:
+    kind, rest = s.split(":", 1)
+    if kind == "T":
+        tid, res, old, first, replies, path, line, body = rest.split(":", 7)
+        url = "https://github.com/o/demo-repo/pull/1#discussion_" + tid
+        def node(who, text, n):
+            signed = who.endswith("+")
+            who = who.rstrip("+")
+            kind = "Bot" if who == "coderabbitai" or who.endswith("[bot]") else "User"
+            if signed:
+                text += "\n\n— claude-box agent <!-- claude-box:agent -->"
+            return {"author": {"login": who, "__typename": kind}, "body": text,
+                    "url": url + ("" if n == 0 else "-r%d" % n),
+                    "createdAt": "2026-01-01T00:%02d:00Z" % n}
+        chain = [node(first, body, 0)]
+        if replies not in ("-", first):
+            for n, r in enumerate(replies.split(","), 1):
+                who, _, text = r.partition("=")
+                chain.append(node(who, text or "reply %d" % n, n))
+        threads.append({"id": tid, "isResolved": res == "1", "isOutdated": old == "1",
+                        "path": path, "line": int(line),
+                        "first": {"nodes": chain[:1]}, "recent": {"nodes": chain}})
+    elif kind == "C":
+        author, rest = rest.split(":", 1)
+        comments.append({"author": {"login": author}, "createdAt": rest[:20], "body": rest[21:]})
+    else:
+        author, state, commit, rest = rest.split(":", 3)
+        submitted, body = rest[:20], rest[21:]
+        reviews.append({"author": {"login": author}, "state": state, "body": body,
+                        "submittedAt": submitted,
+                        "url": "https://github.com/o/demo-repo/pull/1#pullrequestreview-1",
+                        "commit": {"oid": commit}})
+json.dump({"data": {"repository": {"pullRequest": {
+    "headRefOid": head, "state": "OPEN", "isDraft": os.environ.get("GH_DRAFT") == "true",
+    "reviewThreads": {"nodes": threads}, "reviews": {"nodes": reviews},
+    "comments": {"nodes": comments}}}}},
+    open(out, "w"))
+PY
+}
+setcfg() {  # setcfg <python expression applied to c> — edits instance.config.json
+  python3 - "$INST/instance.config.json" "$1" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+exec(sys.argv[2])
+json.dump(c, open(sys.argv[1], "w"), indent=2)
+PY
+}
+
+T="$INST/projects/demo/tasks"
+task() {  # task <id> <status> [qa]
+  cat > "$T/$1.md" <<EOF
+---
+type: Task
+status: $2
+assignee: software-engineer
+target_repo: demo-repo
+acceptance_criteria: [ "it works" ]
+open_questions: [ ]
+pr: [ "https://github.com/o/demo-repo/pull/1" ]
+qa: ${3:-}
+---
+
+# Context
+Test task.
+
+# Notes
+EOF
+}
+writes() { printf '%s\n' "$@" > "$SANDBOX/hook-writes"; }
+asks() { grep -c . "$SANDBOX/comments.log" 2>/dev/null || true; }
+reset() {
+  rm -f "$T"/*.md "$SANDBOX"/gh-head "$SANDBOX"/gql-*.json "$SANDBOX/on-comment.json" \
+        "$SANDBOX/hook-writes" "$SANDBOX/merged.log" "$SANDBOX/comments.log" \
+        "$SANDBOX/edits.log" "$SANDBOX/labels.log" "$SANDBOX/draft" "$SANDBOX/ready.log"
+  rm -rf "$CLAUDE_BOX_STATE/harness"/*/approvals "$CLAUDE_BOX_STATE/harness"/*/reviews \
+         "$CLAUDE_BOX_STATE/harness"/*/review-limits "$CLAUDE_BOX_STATE/harness"/*/risk
+  : > "$SANDBOX/comments.log"; : > "$SANDBOX/merged.log"
+}
+
+export CLAUDE_BOX_SOURCE_ONLY=1
+load_runner
+unset CLAUDE_BOX_SOURCE_ONLY
+resolve_instance "$INST" >/dev/null 2>&1
+TICK_DIR="$(mktemp -d)"
+DOC="$T/t1.md"
+PR="https://github.com/o/demo-repo/pull/1"
+
+# --- asking the review bots ------------------------------------------------------
+reset; task t1 in-review approved
+review_request "$DOC" >/dev/null 2>&1
+assert_eq "the configured bot is asked for a review" "$(cat "$SANDBOX/comments.log")" "$PR|@alteos-dave-ai review"
+review_request "$DOC" >/dev/null 2>&1
+assert_eq "it is asked once per head" "$(asks)" "1"
+printf 'bbb\n' > "$SANDBOX/gh-head"
+review_request "$DOC" >/dev/null 2>&1
+assert_eq "a new head is asked again" "$(asks)" "2"
+review_request "$DOC" force >/dev/null 2>&1
+assert_eq "a forced request asks again on the same head" "$(asks)" "3"
+
+reset; task t1 in-review approved
+GH_DRAFT=true review_request "$DOC" >/dev/null 2>&1
+assert_eq "a draft PR is not sent to the bots" "$(asks)" "0"
+
+setcfg 'c["reviewBots"] = []'
+review_request "$DOC" >/dev/null 2>&1
+assert_eq "an empty reviewBots asks nobody" "$(asks)" "0"
+setcfg 'c["reviewBots"] = ["other-bot", "bad name;rm"]'
+review_request "$DOC" >/dev/null 2>&1
+assert_eq "reviewBots names who is asked, and a malformed login is skipped" \
+  "$(cat "$SANDBOX/comments.log")" "$PR|@other-bot review"
+setcfg 'c.pop("reviewBots", None)'
+
+# --- what counts as a finding ------------------------------------------------------
+reset; task t1 in-review approved
+gql 1 aaa "T:th1:0:0:coderabbitai:coderabbitai:src/a.ts:12:Guard the null" \
+          "T:th2:1:0:coderabbitai:coderabbitai:src/b.ts:3:RESOLVED-ONE" \
+          "T:th3:0:1:coderabbitai:coderabbitai:src/c.ts:4:OUTDATED-ONE" \
+          "T:th4:0:0:coderabbitai:me+:src/d.ts:5:ANSWERED-BY-US"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+f="$(cat "$SANDBOX/f.txt")"
+assert_eq "an unanswered thread is a finding" "$rc" "0"
+assert_contains "it names the thread" "$f" "th1"
+assert_contains "and where it is" "$f" "src/a.ts:12"
+assert_contains "and what it says" "$f" "Guard the null"
+for gone in RESOLVED-ONE OUTDATED-ONE ANSWERED-BY-US; do
+  case "$f" in *"$gone"*) fail "not a finding: $gone" ;; *) ok "not a finding: $gone" ;; esac
+done
+
+# Our account is shared by the agents and the person who owns it: an agent signs its replies,
+# so an unsigned one is the owner's. Once an agent answered a thread, a bot's follow-up (an
+# acknowledgement, a learning) does not reopen it; a person's or the owner's does.
+gql 1 aaa "T:th5:0:0:coderabbitai:me+,coderabbitai=Understood I will leave it:src/e.ts:6:ACKED-BY-BOT" \
+          "T:th6:0:0:coderabbitai:me+,coderabbitai,me=validate the uuids like the create path:src/f.ts:7:OWNER-ASKED" \
+          "T:th7:0:0:coderabbitai:me+,alice=still wrong after the fix:src/g.ts:8:PERSON-ASKED"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+f="$(cat "$SANDBOX/f.txt")"
+case "$f" in *ACKED-BY-BOT*) fail "a bot's follow-up after a signed reply reopens the thread" ;;
+             *) ok "a bot's follow-up after a signed reply does not reopen the thread" ;; esac
+assert_contains "an unsigned reply from our account is the owner's and reopens it" "$f" "validate the uuids like the create path"
+assert_contains "and it is named as the owner's" "$f" "account owner"
+assert_contains "it points at the owner's comment" "$f" "discussion_th6-r3"
+assert_contains "a person's reply after ours reopens it" "$f" "still wrong after the fix"
+
+gql 1 aaa "T:th8:0:0:coderabbitai:me:src/h.ts:9:LEGACY-UNSIGNED"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "an unsigned reply is not an agent's answer" "$rc" "0"
+
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells. - ANSWERED-BODY" \
+          "C:me:2026-01-02T00:00:00Z:Re the trailers: kept on purpose. — claude-box agent <!-- claude-box:agent -->"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a review body answered by a later PR comment from our account is answered" "$rc" "1"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells. - ANSWERED-BODY" \
+          "C:me:2026-01-02T00:00:00Z:@alteos-dave-ai review"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "asking the bot again is not an answer" "$rc" "0"
+
+msg="$(review_message "$SANDBOX/f.txt")"
+assert_contains "the implementer is told to sign every reply" "$msg" "<!-- claude-box:agent -->"
+assert_contains "and that unsigned comments from our account are the owner's" "$msg" "without that signature"
+case "$msg" in *"a human decides"*) fail "a declined finding is left for a human" ;;
+               *) ok "a declined finding is settled by the agent, not left for a human" ;; esac
+
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 1 bug; 0 misaligned; 0 smells. - **Bug**: BODY-ONLY"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a bot review of this head that reports a bug is a finding" "$rc" "0"
+assert_contains "with its body" "$(cat "$SANDBOX/f.txt")" "BODY-ONLY"
+
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:old:2099-01-01T00:00:00Z:Reviewed at old: 2 bugs; 0 misaligned; 0 smells."
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a bot review of an older head is not" "$rc" "1"
+
+gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 2 smells."
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "smells alone in a review body are not (they come as threads)" "$rc" "1"
+
+gql 1 aaa "R:someone:CHANGES_REQUESTED:aaa:2099-01-01T00:00:00Z:please rename it"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a person's changes-requested review of this head is a finding" "$rc" "0"
+assert_contains "with its body" "$(cat "$SANDBOX/f.txt")" "please rename it"
+
+gql 1 aaa "R:me:CHANGES_REQUESTED:aaa:2099-01-01T00:00:00Z:my own"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "our own review is not" "$rc" "1"
+
+# --- waiting for the bots -------------------------------------------------------
+reset; task t1 in-review approved
+review_request "$DOC" >/dev/null 2>&1
+review_pending "$DOC"; rc=$?
+assert_eq "a bot asked about this head that has not reviewed it is pending" "$rc" "0"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2000-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 1 smell."
+review_pending "$DOC"; rc=$?
+assert_eq "a review from before the ask does not answer it" "$rc" "0"
+gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+review_pending "$DOC"; rc=$?
+assert_eq "its review of this head settles it" "$rc" "1"
+
+# --- has the bot approved this head? -------------------------------------------
+reset; task t1 in-review approved
+gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+review_approved "$DOC"; rc=$?
+assert_eq "an APPROVED review of this head is an approval" "$rc" "0"
+gql 1 aaa "R:alteos-dave-ai:APPROVED:old:2099-01-01T00:00:00Z:x"
+review_approved "$DOC"; rc=$?
+assert_eq "an approval of an older head is not" "$rc" "1"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:x" "R:alteos-dave-ai:APPROVED:aaa:2026-01-02T00:00:00Z:y"
+review_approved "$DOC"; rc=$?
+assert_eq "the latest review of this head decides (approved last)" "$rc" "0"
+gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2026-01-01T00:00:00Z:x" "R:alteos-dave-ai:COMMENTED:aaa:2026-01-02T00:00:00Z:y"
+review_approved "$DOC"; rc=$?
+assert_eq "the latest review of this head decides (commented last)" "$rc" "1"
+gql 1 aaa "R:alice:APPROVED:aaa:2026-01-01T00:00:00Z:lgtm"
+review_approved "$DOC"; rc=$?
+assert_eq "a human's approval of this head is an approval too" "$rc" "0"
+
+# --- an unanswered ask goes stale -------------------------------------------------
+reset; task t1 in-review approved
+review_request "$DOC" >/dev/null 2>&1; : > "$SANDBOX/comments.log"
+review_ask_again "$DOC" >/dev/null 2>&1; rc=$?
+assert_eq "a fresh unanswered ask is not repeated" "$rc:$(asks)" "1:0"
+sed -i.bak 's/\t[0-9TZ:-]*$/\t2000-01-01T00:00:00Z/' "$(review_record "$DOC")"
+review_ask_again "$DOC" >/dev/null 2>&1; rc=$?
+assert_eq "an ask unanswered for longer than the wait is repeated" "$rc:$(asks)" "0:1"
+
+# --- the bot's usage limit --------------------------------------------------------
+reset; task t1 in-review approved
+review_request "$DOC" >/dev/null 2>&1; : > "$SANDBOX/comments.log"
+gql 1 aaa "C:alteos-dave-ai:2099-01-01T14:39:12Z:**@alteos-dave-ai review** --- @me I could not finish the review because I hit the usage limit, which resets at 3:40 PM UTC."
+review_pending "$DOC"; rc=$?
+assert_eq "a usage-limit reply answers the ask" "$rc" "1"
+assert_eq "the reset it names is remembered" "$(review_limited alteos-dave-ai)" "2099-01-01T15:40:00Z"
+review_request "$DOC" force >/dev/null 2>&1
+assert_eq "a bot at its limit is not asked, even when forced" "$(asks)" "0"
+review_ask_again "$DOC" >/dev/null 2>&1; rc=$?
+assert_eq "nor asked again before the reset" "$rc:$(asks)" "1:0"
+assert_contains "the limit is reported with its reset" "$(review_limit_report)" "usage limit until 2099-01-01T15:40:00Z"
+for spec in "2099-01-01T10:00:00Z|the usage limit was reached.|2099-01-01T15:00:00Z" \
+            "2099-01-01T01:48:24Z|I reached my usage limit, which resets at 02:00 UTC.|2099-01-01T02:00:00Z" \
+            "2099-01-01T16:39:31Z|I reached my usage limit, which resets at 5pm UTC.|2099-01-01T17:00:00Z" \
+            "2099-01-01T23:10:00Z|I reached the usage limit until 1:05am UTC.|2099-01-02T01:05:00Z"; do
+  IFS='|' read -r at why want <<< "$spec"
+  rm -rf "$CLAUDE_BOX_STATE/harness"/*/review-limits
+  gql 1 aaa "C:alteos-dave-ai:$at:@me I could not finish the review because $why"
+  review_pending "$DOC" >/dev/null 2>&1
+  assert_eq "reset of '$why'" "$(review_limited alteos-dave-ai)" "$want"
+done
+# The reset passed: the ask that met the limit is repeated, past the cap too.
+rm -rf "$CLAUDE_BOX_STATE/harness"/*/review-limits
+{ printf '%s\talteos-dave-ai\taaa\t2000-01-01T00:00:00Z\n' "$PR"; printf '%s\talteos-dave-ai\taaa\t2000-01-01T00:00:01Z\n' "$PR"; } > "$(review_record "$DOC")"
+gql 1 aaa "C:alteos-dave-ai:2000-01-01T14:39:12Z:**@alteos-dave-ai review** --- @me I could not finish the review because I hit the usage limit, which resets at 3:40 PM UTC."
+review_ask_again "$DOC" >/dev/null 2>&1; rc=$?
+assert_eq "after the reset the bot is asked again, whatever the cap" "$rc:$(asks)" "0:1"
+
+# --- autonomy: nothing merges over an unanswered thread --------------------------
+reset; task t1 in-review approved
+mkdir -p "$(dirname "$(approval_path "$DOC")")"; printf '%s\t%s\n' "$PR" aaa > "$(approval_path "$DOC")"
+autonomy_merge full >/dev/null 2>&1
+assert_fails "no approval from the review bot on this head blocks the merge" grep -q . "$SANDBOX/merged.log"
+gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+autonomy_merge full >/dev/null 2>&1
+assert_ok "with it, an approved, green PR with no findings merges" grep -q 'pull/1' "$SANDBOX/merged.log"
+reset; task t1 in-review approved
+mkdir -p "$(dirname "$(approval_path "$DOC")")"; printf '%s\t%s\n' "$PR" aaa > "$(approval_path "$DOC")"
+gql 1 aaa "T:th1:0:0:coderabbitai:coderabbitai:src/a.ts:1:open thread" "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+out="$(autonomy_merge full 2>&1)"
+assert_fails "an unanswered thread blocks the merge" grep -q . "$SANDBOX/merged.log"
+assert_contains "and says why" "$out" "unanswered review"
+rm -rf "$TICK_DIR"
+
+# --- risk labels ------------------------------------------------------------------
+reset; task t1 in-review
+risk_label "$DOC" >/dev/null 2>&1
+assert_fails "a task with no risk level labels nothing" test -s "$SANDBOX/edits.log"
+set_task_field "$DOC" risk medium
+risk_label "$DOC" >/dev/null 2>&1
+assert_eq "its level goes on the PR, the other levels off" "$(cat "$SANDBOX/edits.log")" \
+  "$PR --add-label risk:medium --remove-label risk:low --remove-label risk:high"
+assert_eq "the labels are created in the PR's repo" "$(cat "$SANDBOX/labels.log")" \
+  "$(printf 'risk:low o/demo-repo\nrisk:medium o/demo-repo\nrisk:high o/demo-repo')"
+: > "$SANDBOX/edits.log"
+risk_label "$DOC" >/dev/null 2>&1
+assert_fails "a level is applied once, so a human's relabel stands" test -s "$SANDBOX/edits.log"
+set_task_field "$DOC" risk High
+risk_label "$DOC" >/dev/null 2>&1
+assert_eq "a changed level relabels" "$(cat "$SANDBOX/edits.log")" \
+  "$PR --add-label risk:high --remove-label risk:low --remove-label risk:medium"
+: > "$SANDBOX/edits.log"; set_task_field "$DOC" risk 'severe"; rm -rf /'
+risk_label "$DOC" >/dev/null 2>&1
+assert_fails "anything but low, medium or high is ignored" test -s "$SANDBOX/edits.log"
+reset; task t2 in-progress; set_task_field "$T/t2.md" risk low
+"$CB" harness tick "$INST" >/dev/null 2>&1
+assert_contains "a tick labels the PRs of a task in progress" "$(cat "$SANDBOX/edits.log")" "--add-label risk:low"
+rm -f "$T/t2.md"
+
+# --- harness do -----------------------------------------------------------------
+"$CB" harness autonomy promote -y --panel "$INST" >/dev/null 2>&1
+export CLAUDE_BOX_FAKE_STATE="$SANDBOX/fake-do"; mkdir -p "$CLAUDE_BOX_FAKE_STATE"
+ARGV="$CLAUDE_BOX_FAKE_STATE/argv.log"
+TASK=projects/demo/tasks/t1.md
+
+# Threads already there when qa approves: back to the implementer at once, no bot asked for a
+# head that is about to change. The fix is reviewed again, then the bot reviews the new head.
+reset; task t1 in-review; : > "$ARGV"
+gql 1 aaa "T:th1:0:0:coderabbitai:coderabbitai:src/a.ts:12:Guard the null"
+gql fixed bbb "T:th1:1:0:coderabbitai:me+:src/a.ts:12:Guard the null"
+gql on-comment bbb "R:alteos-dave-ai:APPROVED:bbb:2099-01-01T00:00:00Z:Reviewed at bbb: 0 bugs; 0 misaligned; 0 smells." \
+                   "T:th1:1:0:coderabbitai:me+:src/a.ts:12:Guard the null"
+mv "$SANDBOX/gql-on-comment.json" "$SANDBOX/on-comment.json"
+writes "*-qa-reviewer-t1|$DOC|qa|approved" \
+       "*-software-engineer-t1|-|__head|bbb" \
+       "*-software-engineer-t1|$SANDBOX/gql-1.json|__copy|$SANDBOX/gql-fixed.json"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
+assert_ok "the implementer is handed the unanswered thread" grep -q 'discussion_th1' "$ARGV"
+assert_contains "and told to reply on it" "$(cat "$ARGV")" "Fixed in"
+assert_eq "the fix is reviewed again and approved" "$(task_field "$DOC" qa)" "approved"
+assert_eq "the bot is asked only about the new head" "$(cat "$SANDBOX/comments.log")" "$PR|@alteos-dave-ai review"
+
+# No threads yet: the bot is asked, the host waits for it, and what it finds goes back.
+reset; task t1 in-review; : > "$ARGV"
+gql on-comment aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells." \
+                   "T:dv1:0:0:alteos-dave-ai:alteos-dave-ai:src/b.ts:7:Misaligned name"
+mv "$SANDBOX/gql-on-comment.json" "$SANDBOX/on-comment.json"
+writes "*-qa-reviewer-t1|$DOC|qa|approved"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 1 2>&1)"
+assert_eq "the bot is asked once qa approves" "$(asks)" "1"
+assert_ok "and its finding reaches the implementer" grep -q 'discussion_dv1' "$ARGV"
+assert_contains "a spent budget points at the dashboard's Review again" "$out" "Review again"
+
+# The bot never answers: the wait ends, the approval stands, nothing is sent back.
+reset; task t1 in-review; : > "$ARGV"
+writes "*-qa-reviewer-t1|$DOC|qa|approved"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 2 2>&1)"
+assert_contains "a silent bot ends the wait" "$out" "no review from alteos-dave-ai"
+assert_eq "and the approval stands" "$(task_field "$DOC" qa)" "approved"
+assert_fails "and the implementer is not sent anything" grep -q -- '-software-engineer-t1' "$ARGV"
+
+# --review asks again about the same head; a plain resume does not.
+gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+"$CB" harness do "$INST" --task "$TASK" --max-rounds 2 >/dev/null 2>&1
+assert_eq "a resume does not ask about a head already asked about" "$(asks)" "1"
+"$CB" harness do "$INST" --task "$TASK" --review --max-rounds 2 >/dev/null 2>&1
+assert_eq "--review asks again" "$(asks)" "2"
+
+# Approved in an earlier run while its PR was still a draft: marked ready, then the bot is asked.
+reset; task t1 in-review approved; : > "$ARGV"; printf 'true\n' > "$SANDBOX/draft"
+mkdir -p "$(dirname "$(approval_path "$DOC")")"; printf '%s\t%s\n' "$PR" aaa > "$(approval_path "$DOC")"
+"$CB" harness do "$INST" --task "$TASK" --max-rounds 2 >/dev/null 2>&1
+assert_eq "an approved draft is marked ready for review" "$(cat "$SANDBOX/draft")" "false"
+assert_eq "and the bot is asked about it" "$(asks)" "1"
+reset; task t1 in-review approved; printf 'true\n' > "$SANDBOX/draft"
+"$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a tick marks an approved draft ready too" "$(cat "$SANDBOX/draft")" "false"
+
+# Everything answered but no approval: the bot is asked again, until it approves.
+reset; task t1 in-review; : > "$ARGV"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 1 smell." \
+          "T:sm1:0:0:alteos-dave-ai:me+:src/a.ts:3:a smell we declined"
+writes "*-qa-reviewer-t1|$DOC|qa|approved"
+"$CB" harness do "$INST" --task "$TASK" --max-rounds 3 >/dev/null 2>&1  # asks once, then again
+gql on-comment aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+mv "$SANDBOX/gql-on-comment.json" "$SANDBOX/on-comment.json"
+rm -rf "$CLAUDE_BOX_STATE/harness"/*/reviews; : > "$SANDBOX/comments.log"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 1 smell." \
+          "T:sm1:0:0:alteos-dave-ai:me+:src/a.ts:3:a smell we declined"
+mv "$SANDBOX/on-comment.json" "$SANDBOX/on-comment.later"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
+assert_eq "a bot that has not approved is asked again, up to the cap per head" "$(asks)" "2"
+assert_contains "and the cap points at Review again" "$out" "Review again"
+assert_fails "an answered thread is not sent back again" grep -q -- '-software-engineer-t1' "$ARGV"
+rm -rf "$CLAUDE_BOX_STATE/harness"/*/reviews; : > "$SANDBOX/comments.log"
+mv "$SANDBOX/on-comment.later" "$SANDBOX/on-comment.json"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 1 smell." \
+          "T:sm1:0:0:alteos-dave-ai:me+:src/a.ts:3:a smell we declined"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
+assert_eq "it stops asking once the bot approves" "$(asks)" "1"
+case "$out" in *"has not approved"*) fail "an approval ends the asking" ;; *) ok "an approval ends the asking" ;; esac
+
+# A bot at its usage limit: no waiting, no re-asking; the task waits for a human approval.
+reset; task t1 in-review; : > "$ARGV"
+gql on-comment aaa "C:alteos-dave-ai:2099-01-01T14:39:12Z:**@alteos-dave-ai review** --- @me I could not finish the review because I reached my usage limit, which resets at 3:40 PM UTC."
+mv "$SANDBOX/gql-on-comment.json" "$SANDBOX/on-comment.json"
+writes "*-qa-reviewer-t1|$DOC|qa|approved"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
+assert_eq "a limited bot is asked once" "$(asks)" "1"
+assert_contains "the run says why it stopped" "$out" "usage limit until 2099-01-01T15:40:00Z"
+assert_contains "and that a human approval lets it through" "$out" "A human approval of the pull request"
+"$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a tick does not ask it before the reset" "$(asks)" "1"
+gql 1 aaa "C:alteos-dave-ai:2099-01-01T14:39:12Z:**@alteos-dave-ai review** --- @me I could not finish the review because I reached my usage limit, which resets at 3:40 PM UTC." "R:alice:APPROVED:aaa:2099-01-01T15:00:00Z:lgtm"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
+case "$out" in *"usage limit"*|*"has not approved"*) fail "a human approval ends the wait" ;; *) ok "a human approval ends the wait" ;; esac
+assert_eq "and nobody is asked again" "$(asks)" "1"
+
+# A task sent back by a tick is resumed with its findings in hand.
+reset; task t1 in-progress changes-requested; : > "$ARGV"
+gql 1 aaa "T:th9:0:0:coderabbitai:coderabbitai:src/z.ts:9:Fix z"
+"$CB" harness do "$INST" --task "$TASK" --max-rounds 1 >/dev/null 2>&1
+assert_ok "an in-progress task's implementer gets the open threads" grep -q 'discussion_th9' "$ARGV"
+
+# --- harness tick ---------------------------------------------------------------
+reset; task t1 in-review approved
+mkdir -p "$(dirname "$(approval_path "$DOC")")"; printf '%s\t%s\n' "$PR" aaa > "$(approval_path "$DOC")"
+gql 1 aaa "T:th1:0:0:coderabbitai:coderabbitai:src/a.ts:1:open thread"
+"$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a tick sends an approved task with open threads back" "$(task_field "$DOC" qa)" "changes-requested"
+assert_fails "and withdraws its approval" test -s "$(approval_path "$DOC")"
+assert_contains "and says why in the task" "$(cat "$DOC")" "unanswered review"
+assert_eq "without asking the bot about a head that will change" "$(asks)" "0"
+
+reset; task t1 in-review approved
+"$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a tick asks the bot about an approved head with no findings" "$(asks)" "1"
+assert_eq "and leaves the approval alone" "$(task_field "$DOC" qa)" "approved"
+CLAUDE_BOX_REVIEW_TIMEOUT=600 "$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a second tick does not ask while the bot has not answered" "$(asks)" "1"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 1 smell." \
+          "T:sm1:0:0:alteos-dave-ai:me+:src/a.ts:3:a smell we declined"
+"$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a tick asks again when the bot answered without approving and nothing is open" "$(asks)" "2"
+
+summary

@@ -323,7 +323,7 @@ tr:hover td { background: var(--panel-2); }
 </div>
 
 <script>
-const API_EXPECTED = 18;      // must match server.py's API_VERSION
+const API_EXPECTED = 19;      // must match server.py's API_VERSION
 const ACTION_TOKEN = "__ACTION_TOKEN__";
 const ACTIONS_ON = ACTION_TOKEN.length > 0;
 let notified = new Set();
@@ -588,6 +588,8 @@ function render(s) {
               p.isDraft ? " draft" : ""}${p.ci ? " · CI " + esc(p.ci === "skipped" ? "ran nothing" : p.ci) : ""}</span>`).join("")}
         </div>
         ${can("promote") && t.status === "draft" ? `<div style="margin-top:6px"><button onclick="event.stopPropagation();act('promote',${jsq(t.path)})">promote</button></div>` : ""}
+        ${can("review-again") && (t.prs || []).length && !t.working && (t.status === "in-review" || t.status === "in-progress")
+          ? `<div style="margin-top:6px"><button onclick="event.stopPropagation();act('review-again',${jsq(t.path)})" title="ask the review bots about the PR's current head again; what they find goes back to the implementer">review again</button></div>` : ""}
         ${can("done") && t.status !== "done" ? `<div style="margin-top:6px"><button onclick="event.stopPropagation();act('done',${jsq(t.path)})" title="close this out yourself: records what every PR on it was at that moment, merged or not">mark done</button></div>` : ""}
         ${can("delete-task") ? `<div style="margin-top:6px"><button onclick="event.stopPropagation();actDanger('delete-task',${jsq(t.path)},${jsq(t.id)},${jsq(`Delete the task ${t.id} — ${(t.title || "").slice(0, 60)}?`)})" title="remove this task's document, worktree and local branch">delete</button></div>` : ""}
         </div>`).join("") || `<div class="dim" style="font-size:12px">—</div>`}

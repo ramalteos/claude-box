@@ -200,6 +200,54 @@ the merge state. The PR has two agent-written surfaces: the body, rewritten in p
 round, and one comment, posted once the change is finished, naming what proves each
 criterion.
 
+### Review comments on the pull request
+
+`qa: approved` is not the last word. Review bots and people comment on the PR afterwards, so
+the host keeps going:
+
+- It asks each bot in `reviewBots` (in `instance.config.json`, default
+  `["alteos-dave-ai"]`) with a PR comment, `@<bot> review`, once per head of a ready PR.
+  CodeRabbit needs no asking; it reviews a PR once it is ready.
+- `harness do` waits for the bots (`CLAUDE_BOX_REVIEW_TIMEOUT`). A tick does not wait.
+- The agents and you post as the same GitHub login. Every reply an agent posts ends with
+  `— claude-box agent <!-- claude-box:agent -->`. A comment from that login without the
+  marker is treated as yours.
+- A finding is one of three things:
+  - an unresolved, non-outdated thread that no agent has answered since a person last
+    spoke in it (you count as a person);
+  - a `CHANGES_REQUESTED` review of the head;
+  - an alteos-dave-ai review body with bugs or misaligned points that no PR comment from
+    the login has answered since.
+- A bot's follow-up after an agent's reply does not reopen a thread. That covers
+  CodeRabbit's "Understood, I'll leave this for human review" and its learnings. Your reply
+  or another person's does reopen it.
+- Any finding withdraws the qa approval and goes to the implementer.
+  - **Valid:** the implementer fixes it, replies `Fixed in <sha>: …` and resolves the
+    thread.
+  - **Not valid:** it replies with the evidence and resolves the thread itself.
+  - **A question only you can answer** (product scope, a policy) stays open. Nothing waits
+    on it.
+- The bots are asked until they approve the head: one that answered without approving is
+  asked again, at most `CLAUDE_BOX_REVIEW_ASKS` times per head. So is one that has not
+  answered an ask within `CLAUDE_BOX_REVIEW_TIMEOUT`.
+- A bot that answers "I could not finish the review because I reached my usage limit"
+  is not asked again until the reset it names (five hours when it names none). Until then
+  the task waits for a human approval. The first tick after the reset asks again.
+- `autonomy full` merges only when every bot's latest review of the head is APPROVED, or a
+  human approved it.
+
+Past the cap, press **review again** on the task in the dashboard. It runs
+`claude-box harness do --task <path> --review`, which asks the bots again and sends what
+they find to the implementer.
+
+### Risk labels
+
+The implementer sets `risk: low | medium | high` on the task by the worst thing the change
+touches. The qa-reviewer corrects it when it is wrong. The host labels the task's PRs
+`risk:<level>`, removes the other levels, and creates the labels in a repo on first use. It
+applies each level to a PR once, so a later relabel by a human or alteos-dave-ai stands
+until the task's own level changes.
+
 ### Reading CI
 
 - Skipped is not failed. In a monorepo most jobs are path-filtered; a PR is judged by
@@ -257,11 +305,14 @@ claude-box harness autonomy gated      # take both back
 The switch lives in the runner's state directory on the host, not in the panel, so an
 agent cannot grant itself autonomy by editing a file. Promotion is never done by a role
 in any mode: the host snapshots task statuses around every box and **reverts** any
-`draft → ready` a role wrote, recording it in the tick's `violations.tsv`; the image's
-policy denies `gh pr merge` outright. Every machine gate on a `full` merge is required:
-`qa: approved` written by a qa-reviewer box that did not write the code; the PR open and
-mergeable; every CI check succeeded, and a PR with no checks at all is refused; at most
-`CLAUDE_BOX_MAX_MERGES_PER_TICK` (default 3) merges per tick. No gate covers whether the
+`draft → ready` a role wrote, recording it in the tick's `violations.tsv`; it does the same
+for a `qa:` verdict written by anything but that task's qa-reviewer box and an `arch:` by
+anything but its architect. The image's policy denies `gh pr merge` outright. Every machine
+gate on a `full` merge is required: `qa: approved` from the qa-reviewer box dispatched for
+the task; the PR's head the one that box was given (recorded in host state when it starts,
+so a push since withdraws the approval); the PR open and mergeable; at least one CI check
+passed and none failed or is still running, so a PR with no checks or only skipped ones is
+refused; at most `CLAUDE_BOX_MAX_MERGES_PER_TICK` (default 3) merges per tick. No gate covers whether the
 task was specified correctly; everything is recoverable through git, which is not the
 same as prevented.
 
@@ -416,6 +467,9 @@ the plumbing is testable without a real Jira; probe it with one cheap run first.
 | `CLAUDE_BOX_TASK_ATTEMPTS` | `3` | timeouts before a task blocks |
 | `CLAUDE_BOX_QA_ROUNDS` | `10` | review rounds per `do` run (`--max-rounds`) |
 | `CLAUDE_BOX_CI_TIMEOUT` | `900` | seconds `do` waits on CI before handing off |
+| `CLAUDE_BOX_REVIEW_TIMEOUT` | `900` | seconds `do` waits for the review bots; an ask unanswered this long is repeated |
+| `CLAUDE_BOX_REVIEW_POLL` | `30` | seconds between looks while waiting for them |
+| `CLAUDE_BOX_REVIEW_ASKS` | `3` | asks per bot per head before a human presses **review again** |
 | `CLAUDE_BOX_MAX_MERGES_PER_TICK` | `3` | ceiling on autonomous merges per tick |
 | `CLAUDE_BOX_AUTOREBASE` | `1` | rebase a behind PR branch with `--force-with-lease`, never over uncommitted changes |
 | `CLAUDE_BOX_MEMORY_MAX` | `8000` | character cap on the memory preamble |

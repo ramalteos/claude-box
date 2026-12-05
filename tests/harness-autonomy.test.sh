@@ -7,6 +7,12 @@ trap teardown_sandbox EXIT
 load_runner
 
 INST="$(make_instance)"
+# The review bots' own gate is tested in harness-review.test.sh; here only CI decides.
+python3 - "$INST/instance.config.json" <<'PY_CFG'
+import json, sys
+c = json.load(open(sys.argv[1])); c["reviewBots"] = []
+json.dump(c, open(sys.argv[1], "w"), indent=2)
+PY_CFG
 make_repo demo-repo >/dev/null
 resolve_instance "$INST"
 TICK_DIR="$(mktemp -d)"
@@ -50,11 +56,22 @@ assert_contains "the promotion is recorded" "$(cat "$TICK_DIR/autonomy.tsv")" "p
 # --- merge gates --------------------------------------------------------------
 # A stub gh, so the gates are tested without touching a real repository.
 FAKE_GH="$SANDBOX/gh"
+# Checks are `STATE:bucket` pairs, the two fields gh reports for every check, so the stub
+# answers whichever field the harness asks for.
 cat > "$FAKE_GH" <<'GHEOF'
 #!/usr/bin/env bash
+fields=""; prev=""
+for a in "$@"; do [ "$prev" = --json ] && fields="$a"; prev="$a"; done
 case "$1 $2" in
-  "pr view")   printf '%s\n' "${GH_STATE-OPEN MERGEABLE draft=false}" ;;
-  "pr checks") printf '%s\n' "${GH_CHECKS-SUCCESS}" ;;
+  "pr view")   printf '%s\n' "${GH_STATE-OPEN MERGEABLE draft=false} head=${GH_HEAD-aaa}" ;;
+  "pr checks")
+    [ -n "${GH_CHECKS-SUCCESS:pass}" ] || exit 1
+    out="" IFS=,
+    for c in ${GH_CHECKS-SUCCESS:pass}; do
+      case "$fields" in bucket) v="${c#*:}" ;; *) v="${c%%:*}" ;; esac
+      out="${out:+$out,}$v"
+    done
+    printf '%s\n' "$out" ;;
   "pr merge")  printf '%s\n' "$3" >> "$SANDBOX/merged.log" ;;
   *) exit 0 ;;
 esac
@@ -74,6 +91,12 @@ pr: [ "https://github.com/o/demo-repo/pull/$4" ]
 qa: $2
 ---
 EOF
+  approve_head "$INST/projects/demo/tasks/$1.md" "https://github.com/o/demo-repo/pull/$4" aaa
+}
+
+approve_head() {  # approve_head <doc> <pr> <sha> — what a qa-reviewer box run records
+  printf '%s\t%s\n' "$2" "$3" > "$SANDBOX/heads"
+  approval_settle "$1" "$SANDBOX/heads" 2>/dev/null
 }
 
 : > "$SANDBOX/merged.log"
@@ -100,12 +123,54 @@ GH_CHECKS="" autonomy_merge full >/dev/null 2>&1
 assert_fails "no CI checks means no merge (absence of evidence)" grep -q . "$SANDBOX/merged.log"
 
 : > "$SANDBOX/merged.log"
-GH_CHECKS="SUCCESS,FAILURE" autonomy_merge full >/dev/null 2>&1
+GH_CHECKS="SUCCESS:pass,FAILURE:fail" autonomy_merge full >/dev/null 2>&1
 assert_fails "a failing check blocks the merge" grep -q . "$SANDBOX/merged.log"
 
 : > "$SANDBOX/merged.log"
-GH_CHECKS="SUCCESS,PENDING" autonomy_merge full >/dev/null 2>&1
+GH_CHECKS="SUCCESS:pass,PENDING:pending" autonomy_merge full >/dev/null 2>&1
 assert_fails "a pending check blocks the merge" grep -q . "$SANDBOX/merged.log"
+
+# Path filters skip most jobs in a monorepo. Skipped is not passed: a PR on which every
+# check skipped has had nothing run against it at all.
+: > "$SANDBOX/merged.log"
+GH_CHECKS="SKIPPED:skipping,NEUTRAL:skipping" autonomy_merge full >/dev/null 2>&1
+assert_fails "only skipped checks means no merge (nothing ran)" grep -q . "$SANDBOX/merged.log"
+
+: > "$SANDBOX/merged.log"
+GH_CHECKS="SUCCESS:pass,SKIPPED:skipping" autonomy_merge full >/dev/null 2>&1
+assert_ok "a pass alongside skipped checks merges" grep -q 'pull/4' "$SANDBOX/merged.log"
+
+# A required check that has not reported yet is EXPECTED, a deployment gate is WAITING:
+# neither is a pass, whatever the state string looks like.
+review waiting approved in-review 5
+: > "$SANDBOX/merged.log"
+GH_CHECKS="SUCCESS:pass,EXPECTED:pending" autonomy_merge full >/dev/null 2>&1
+assert_fails "a required check not yet reported blocks the merge" grep -q . "$SANDBOX/merged.log"
+: > "$SANDBOX/merged.log"
+GH_CHECKS="SUCCESS:pass,WAITING:pending" autonomy_merge full >/dev/null 2>&1
+assert_fails "a check waiting on a gate blocks the merge" grep -q . "$SANDBOX/merged.log"
+
+assert_eq "wait_for_ci calls skipped-only checks what they are" \
+  "$(GH_CHECKS="SKIPPED:skipping" wait_for_ci https://github.com/o/demo-repo/pull/5)" "skipped"
+
+# The verdict is read from the frontmatter: a "qa: approved" line in the body is prose.
+rm -f "$INST/projects/demo/tasks/"*.md
+cat > "$INST/projects/demo/tasks/body.md" <<'EOF'
+---
+type: Task
+status: in-review
+target_repo: demo-repo
+pr: [ "https://github.com/o/demo-repo/pull/6" ]
+---
+
+# Result
+qa: approved
+EOF
+approve_head "$INST/projects/demo/tasks/body.md" "https://github.com/o/demo-repo/pull/6" aaa
+: > "$SANDBOX/merged.log"
+autonomy_merge full >/dev/null 2>&1
+assert_fails "a qa line in the body is not a verdict" grep -q . "$SANDBOX/merged.log"
+review nochecks approved in-review 4
 
 : > "$SANDBOX/merged.log"
 GH_STATE="CLOSED UNKNOWN draft=false" autonomy_merge full >/dev/null 2>&1
@@ -127,6 +192,7 @@ pr: [ "https://github.com/o/demo-repo/pull/$i" ]
 qa: approved
 ---
 EOF
+  approve_head "$INST/projects/demo/tasks/m$i.md" "https://github.com/o/demo-repo/pull/$i" aaa
 done
 CLAUDE_BOX_MAX_MERGES_PER_TICK=2 autonomy_merge full >/dev/null 2>&1
 assert_eq "the per-tick merge cap holds" "$(grep -c . "$SANDBOX/merged.log")" "2"

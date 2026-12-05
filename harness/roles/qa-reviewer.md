@@ -84,6 +84,11 @@ Then open a PR and report, exactly as an implementing role would.
      state that makes it wrong, and where. Set `qa: changes-requested` and the task back
      to `in-progress`.
 
+   The task's `risk:` is the implementer's rating of the change (`low`: tests, docs, no
+   behaviour change; `medium`: a behaviour change rolled back by a revert; `high`: schema,
+   auth, money, data deletion, infra, shared packages). When it is wrong for the diff you
+   read, correct the field and say why in `# Review`; the host relabels the PR.
+
    **`qa: approved` is load-bearing.** On a panel running with autonomy, the host reads
    that field and will merge the pull request — with no human reading the diff — once CI
    is also green. Write it when you have verified every criterion, and not to move a task

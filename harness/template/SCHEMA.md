@@ -81,6 +81,8 @@ open_questions: [ "Q1: <question that blocks this>", ... ]
 pr: [ ]                         # PR URL(s), set by the implementing role
 qa:                             # approved | changes-requested
                                 # set ONLY by qa-reviewer
+risk:                           # low | medium | high — the implementer's rating of the change,
+                                # corrected by qa-reviewer; the HOST labels the PR risk:<level>
 design_review:                  # required — the project-manager asks for an architecture review
 arch:                           # sound | changes-requested — set ONLY by architect
 box:                            # the box working this task right now — written by the HOST
@@ -203,10 +205,12 @@ the host, which no box can write, so an agent cannot grant itself autonomy.
 | `promote` | the host, once a task has criteria and no open questions | you |
 | `full` | the host | the host, if every machine gate passes |
 
-The machine gates on a `full` merge, all required: the task carries `qa: approved` from a
-qa-reviewer box that did not write the code; the PR is open and mergeable; every CI check
-has succeeded, and **a PR with no checks at all is refused** rather than treated as
-passing; and at most `CLAUDE_BOX_MAX_MERGES_PER_TICK` merges happen per tick.
+The machine gates on a `full` merge, all required: the task carries `qa: approved` from the
+qa-reviewer box dispatched for that task (the host reverts a `qa:` or `arch:` any other box
+writes); the PR's head is the one that review box was given, and a push since withdraws the
+approval; the PR is open and mergeable; at least one CI check passed and none failed or is
+still running, and **a PR with no checks, or only skipped ones, is refused** rather than
+treated as passing; and at most `CLAUDE_BOX_MAX_MERGES_PER_TICK` merges happen per tick.
 
 What no gate covers: whether the task was specified correctly in the first place. An
 agent that satisfies a wrong criterion produces a green, approved, merged mistake.
