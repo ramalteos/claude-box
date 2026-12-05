@@ -152,6 +152,10 @@ should have been a fifth of that.
 
 **Rules that apply to all of it.**
 
+- **Short by default.** A thread reply is one or two sentences. A PR comment fits on a phone
+  screen without scrolling. A section with nothing to say is left out, not filled.
+- **No filler.** No greetings, thanks, praise ("great catch"), recaps or closing summaries.
+- **Bullets, one line each.** A point that needs a paragraph is two points or a citation.
 - **No chronology.** "First I read X, then I tried Y, then I discovered Z" is your process, not
   information. State the conclusion.
 - **Do not restate the task.** The reader has it. Do not paraphrase acceptance criteria back.
@@ -163,7 +167,7 @@ should have been a fifth of that.
 - **Cite, do not transcribe.** `tresor/src/external/vault/aws-util.ts:42` beats a paragraph
   explaining what that file does.
 
-### PR body — target 200 words, hard cap 400
+### PR body — target 120 words, hard cap 250
 
 ```markdown
 ## What changed
@@ -202,7 +206,7 @@ One body, kept current. Each round **rewrites** it (`gh pr edit --body-file`), s
 describes the change as it stands now, including `## Blocked on` while something is unmet. A body
 that grows a "Round 3 update" section per round is a changelog of a conversation nobody needs.
 
-#### 2. qa: one comment per round with problems. Target 150 words, hard cap 300
+#### 2. qa: one comment per round with problems. Target 60 words, hard cap 300
 
 Every round that ends in `changes-requested` gets a **new** comment. Never edit an earlier one:
 the agents and the owner share one login, so "the last comment" may be someone else's.
@@ -224,7 +228,7 @@ more, say "3 more of the same kind in `<dir>`".
 
 #### 3. qa: the final verdict, once every criterion is met and CI is green
 
-A **new** comment saying what proves each criterion. Same length limits.
+A **new** comment saying what proves each criterion. Target 40 words, hard cap 300.
 
 ```markdown
 **Verified**: all 11 criteria met.
@@ -233,13 +237,10 @@ A **new** comment saying what proves each criterion. Same length limits.
   ([run](link))
 - criteria 10–11: `e2e-configuration-studio` job on this PR → 12 passed ([run](link))
 
-Two rounds of changes: fixture auth was racing across workers, and the sign-out helper waited on
-a toast that path never emits. Both fixed in `e2e/fixtures.ts` and `login-page.ts`.
-
 — <login>-qa <!-- claude-box:agent -->
 ```
 
-### Task `# Result` — at most 12 lines
+### Task `# Result` — at most 6 lines
 
 What changed, what was verified, what remains, the PR link. Nothing else; the PR body carries
 the detail.

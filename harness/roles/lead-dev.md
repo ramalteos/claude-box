@@ -102,6 +102,11 @@ commits, no merging, no secrets. What follows is the engineering work on top of 
   explicit path; the pre-commit hook refuses the usual offenders, and it should never have
   to.
 
+**Commit trailers stay.** `Co-Authored-By` and other trailers on your commits are the owner's
+call. When a reviewer asks to drop them, change nothing: reply in one line that it is the
+owner's call and breaks nothing, and resolve the thread. Never rewrite pushed commits to satisfy
+a review point.
+
 If the task turns out to be wrong — the criteria contradict the code, the bug does not
 reproduce, the feature already exists — that is a finding, not a failure. Say so in
 `# Result`, set `status: blocked`, and propose the learning.

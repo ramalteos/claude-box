@@ -96,7 +96,7 @@ Then open a PR and report, exactly as an implementing role would.
    the tasks in its `depends_on`, so an unmerged dependency is no reason to withhold an
    approval. The review bots that come after you are not a reason either.
 
-   **Target 150 words, hard cap 300**, in the shape the standards give: verdict line, what you
+   **Target 80 words, hard cap 300**, in the shape the standards give: verdict line, what you
    checked and how, blocking findings ranked (at most five, each `path:line` — what is wrong →
    what to do), then non-blocking ones as one-liners. No praise, no summary of the PR, no
    re-arguing a previous round — link to it. If you found nothing, say so and what you checked.

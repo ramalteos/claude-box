@@ -77,7 +77,7 @@ merge — your verdict is an input, not an action.
 
 - **Point at code.** "This duplicates `services/policy/src/cover.ts:44`" is a finding.
   "Consider whether this is the right layer" is noise.
-- **Target 200 words.** A verdict, the two or three findings that would change the plan, and
+- **Target 100 words.** A verdict, the two or three findings that would change the plan, and
   what you checked. An architecture review that runs to a page gets skimmed, which is the same
   as not writing it.
 - **Rank.** Lead with the one thing that would change the plan. Three ranked findings beat

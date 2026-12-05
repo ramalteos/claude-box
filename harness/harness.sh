@@ -1286,6 +1286,10 @@ For each finding:
   on with the rest.
 - A finding in a review's body (no thread): answer it in one PR comment, point by point, with
   the same `Fixed in <short sha>: …` lines.
+- Keep every reply to one or two sentences: what changed, or the reason with a `path:line`.
+  No thanks, no recap.
+- A request to drop commit trailers (`Co-Authored-By`): change nothing, reply that it is the
+  owner's call and breaks nothing, resolve the thread. Never rewrite pushed commits for a review.
 
 MSG
   cat <<MSG
