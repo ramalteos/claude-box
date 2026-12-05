@@ -154,20 +154,57 @@ button {
   border: 1px solid var(--line); background: var(--panel-2); color: var(--ink);
 }
 button:hover { border-color: var(--accent); color: var(--accent); }
-.board { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.board { display: flex; gap: var(--space-3); align-items: flex-start; overflow-x: auto; padding: var(--space-3); }
 .col {
-  background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius);
-  padding: 10px;
-  /* Columns scroll independently, so one long column cannot stretch the whole row. */
-  max-height: min(58vh, 700px); overflow: auto; overscroll-behavior: contain;
+  flex: 1 1 250px; min-width: 250px; background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 0 var(--space-2) var(--space-2);
+  /* Columns scroll independently, so one long column cannot stretch the whole row, and the
+     scrollbar stays visible so a cut-off card reads as "more below", not as missing text. */
+  max-height: min(70vh, 820px); overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--ink-3) transparent;
 }
 .col h3 {
-  font-size: 11px; margin: 0 0 8px; text-transform: uppercase; letter-spacing: .07em;
-  color: var(--ink-3); display: flex; justify-content: space-between;
+  font-size: var(--text-xs); margin: 0 0 var(--space-2); padding: var(--space-3) var(--space-1) var(--space-2);
+  text-transform: uppercase; letter-spacing: .07em; color: var(--ink-2);
+  display: flex; justify-content: space-between; align-items: center;
 }
-.task { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; margin-bottom: 8px; }
+.col h3 .count {
+  font-variant-numeric: tabular-nums; color: var(--ink-3); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; letter-spacing: 0;
+}
+/* An empty column folds to a strip with its name running vertically. */
+.col.folded { flex: 0 0 44px; min-width: 44px; padding: var(--space-2) 0; cursor: pointer; overflow: hidden; }
+.col.folded:hover { border-color: var(--accent); }
+.col.folded h3 {
+  writing-mode: vertical-rl; transform: rotate(180deg); margin: 0 auto; padding: var(--space-2) 0;
+  gap: var(--space-2); justify-content: flex-end; background: transparent; position: static;
+}
+.empty-col { color: var(--ink-3); font-size: var(--text-sm); text-align: center; padding: var(--space-4) 0; }
+.task {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: var(--space-3); margin-bottom: var(--space-2); cursor: pointer;
+  overflow-wrap: anywhere; box-shadow: var(--shadow-1); transition: border-color .15s ease;
+}
+.task:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .task:last-child { margin-bottom: 0; }
-.task .t { font-weight: 550; font-size: 13px; }
+.task-head { display: flex; align-items: baseline; gap: var(--space-1); }
+.task-title { font-weight: 600; font-size: var(--text-md); line-height: 1.35; }
+.task-desc { font-size: var(--text-sm); color: var(--ink-2); margin-top: var(--space-1); line-height: 1.45; }
+.task-note {
+  font-size: var(--text-sm); margin-top: var(--space-2); padding: 6px 8px; border-radius: 6px;
+  color: var(--ink-2); background: var(--panel-2); line-height: 1.45;
+}
+.task-note.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+.task-meta { display: grid; gap: var(--space-1); margin-top: var(--space-2); }
+.task-meta .chips { margin-top: 0; }
+.task-meta .chips:not(:has(.chip)) { display: none; }
+.task-actions {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--space-2);
+  padding-top: var(--space-2); border-top: 1px solid var(--line);
+}
+.task-actions:not(:has(button)) { display: none; }
+.task-actions button { padding: 3px 9px; font-size: var(--text-xs); background: transparent; }
+.task-actions button.danger:hover { border-color: var(--bad); color: var(--bad); }
 /* The task id is how you refer to a card out loud ("t4 is blocked"), so it is on the card. */
 .tid {
   font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--ink-3);
@@ -176,6 +213,8 @@ button:hover { border-color: var(--accent); color: var(--accent); }
 }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .chip { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--panel-2); color: var(--ink-2); }
+.chip.ok { color: var(--ok); } .chip.warn { color: var(--warn); } .chip.bad { color: var(--bad); }
+a.chip:hover { text-decoration: none; outline: 1px solid currentColor; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); font-weight: 600; padding: 6px 10px; }
 td { padding: 8px 10px; border-top: 1px solid var(--line); vertical-align: top; }
@@ -195,7 +234,7 @@ tr:hover td { background: var(--panel-2); }
 }
 /* Card grids are bounded the same way. */
 .grid.bounded { max-height: min(46vh, 560px); overflow: auto; overscroll-behavior: contain; padding-right: 4px; }
-.col h3 { position: sticky; top: 0; background: var(--panel-2); padding-bottom: 6px; z-index: 1; }
+.col:not(.folded) h3 { position: sticky; top: 0; background: var(--panel-2); z-index: 1; }
 /* A scrollbar that only appears on hover keeps the panels calm. */
 .scroll::-webkit-scrollbar, .grid.bounded::-webkit-scrollbar, .col::-webkit-scrollbar,
 #logbody::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -402,6 +441,13 @@ const store = {
 const jiraUrl = (key) => (state && state.jira && state.jira.site && key)
   ? `${state.jira.site}/browse/${encodeURIComponent(key)}` : "";
 
+// Empty board columns fold to a slim strip; a click opens one until the next click.
+const expandedCols = new Set();
+function toggleCol(name) {
+  if (expandedCols.has(name)) expandedCols.delete(name); else expandedCols.add(name);
+  if (state) keepScroll(() => render(state));
+}
+
 function dur(sec) {
   if (sec == null || Number.isNaN(sec)) return "–";
   if (sec < 60) return sec + "s";
@@ -602,34 +648,47 @@ function render(s) {
   const cols = COLUMNS.concat(Object.keys(byStatus).filter(k => !seen.has(k)));
   setHTML("board", cols.map(col => {
     const items = byStatus[col] || [];
-    return `<div class="col" id="col-${esc(col.replace(/[^a-z0-9]+/gi, "-"))}"><h3><span>${esc(col)}</span><span>${items.length}</span></h3>
-      ${items.map(t => `<div class="task" onclick="showTask(${jsq(t.path)})" style="cursor:pointer">
-        <div class="t"><span class="tid">${esc(t.id || "")}</span>${esc(t.title || t.id)}</div>
-        ${t.description ? `<div class="dim" style="font-size:12px;margin-top:3px">${esc(t.description)}</div>` : ""}
+    const folded = !items.length && !expandedCols.has(col);
+    return `<div class="col${folded ? " folded" : ""}" id="col-${esc(col.replace(/[^a-z0-9]+/gi, "-"))}"${
+        folded ? ` onclick="toggleCol(${jsq(col)})" title="${esc(col)}: empty, click to open"` : ""}>
+      <h3${!items.length ? ` onclick="toggleCol(${jsq(col)})" style="cursor:pointer"` : ""}><span>${esc(col)}</span><span class="count">${items.length}</span></h3>
+      ${folded ? "" : items.map(t => `<div class="task" onclick="showTask(${jsq(t.path)})">
+        <div class="task-head"><span class="tid">${esc(t.id || "")}</span><span class="task-title">${esc(t.title || t.id)}</span></div>
+        ${t.description ? `<div class="task-desc">${esc(t.description)}</div>` : ""}
         ${t.status === "blocked" && (t.blocked_reason || t.why_short)
-            ? `<div style="font-size:12px;margin-top:5px;color:var(--warn)">blocked: ${esc(t.blocked_reason || t.why_short)}</div>`
-            : t.next_action ? `<div style="font-size:12px;margin-top:5px;color:${t.stalled ? "var(--warn)" : "var(--ink-2)"}">${esc(t.next_action)}</div>` : ""}
-        <div class="chips">
-          <span class="chip">${esc(t.project)}</span>
-          ${t.repo ? `<span class="chip">${esc(t.repo.split("/").pop())}</span>` : ""}
-          ${t.assignee ? `<span class="chip">${esc(t.assignee)}</span>` : ""}
-          ${t.working ? `<span class="chip" style="color:var(--ok)">working</span>` : ""}
-          ${t.stalled ? `<span class="chip" style="color:var(--warn)">stalled</span>` : ""}
-          ${t.criteria.length ? `<span class="chip">${t.criteria.length} criteria</span>` : ""}
-          ${t.unanswered.length ? `<span class="chip" style="color:var(--warn)">${t.unanswered.length} waiting</span>` : ""}
-          ${t.jira ? `<span class="chip">${esc(t.jira)}</span>` : ""}
-          ${t.qa ? `<span class="chip">qa ${esc(t.qa)}</span>` : ""}
-          ${(t.pr_status || []).map(p => `<span class="chip" title="${esc(p.ci_detail || "")}" style="color:${
-              p.ci === "passing" ? "var(--ok)" : p.ci === "failing" ? "var(--bad)" :
-              p.ci === "running" ? "var(--warn)" : "var(--ink-3)"}">PR #${esc(p.number ?? "?")}${
-              p.isDraft ? " draft" : ""}${p.ci ? " · CI " + esc(p.ci === "skipped" ? "ran nothing" : p.ci) : ""}</span>`).join("")}
+            ? `<div class="task-note warn">blocked: ${esc(t.blocked_reason || t.why_short)}</div>`
+            : t.next_action ? `<div class="task-note${t.stalled ? " warn" : ""}">${esc(t.next_action)}</div>` : ""}
+        <div class="task-meta">
+          <div class="chips">
+            <span class="chip">${esc(t.project)}</span>
+            ${t.repo ? `<span class="chip">${esc(t.repo.split("/").pop())}</span>` : ""}
+            ${t.assignee ? `<span class="chip">${esc(t.assignee)}</span>` : ""}
+          </div>
+          <div class="chips">
+            ${t.working ? `<span class="chip ok">working</span>` : ""}
+            ${t.stalled ? `<span class="chip warn">stalled</span>` : ""}
+            ${t.criteria.length ? `<span class="chip">${t.criteria.length} criteria</span>` : ""}
+            ${t.unanswered.length ? `<span class="chip warn">${t.unanswered.length} waiting</span>` : ""}
+            ${t.qa ? `<span class="chip${t.qa === "approved" ? " ok" : t.qa === "changes-requested" ? " warn" : ""}">qa ${esc(t.qa)}</span>` : ""}
+            ${t.jira ? (jiraUrl(t.jira)
+                ? `<a class="chip" href="${esc(jiraUrl(t.jira))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${esc(t.jira)}</a>`
+                : `<span class="chip">${esc(t.jira)}</span>`) : ""}
+            ${(t.pr_status || []).map(p => {
+              const label = `PR #${esc(p.number ?? "?")}${p.isDraft ? " draft" : ""}${p.ci ? " · CI " + esc(p.ci === "skipped" ? "ran nothing" : p.ci) : ""}`;
+              return p.url
+                ? `<a class="chip" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="${esc(p.ci_detail || "")}" style="color:${ciColour(p.ci)}">${label}</a>`
+                : `<span class="chip" title="${esc(p.ci_detail || "")}" style="color:${ciColour(p.ci)}">${label}</span>`;
+            }).join("")}
+          </div>
         </div>
-        ${can("promote") && t.status === "draft" ? `<div style="margin-top:6px"><button onclick="event.stopPropagation();act('promote',${jsq(t.path)})">promote</button></div>` : ""}
-        ${can("review-again") && (t.prs || []).length && !t.working && (t.status === "in-review" || t.status === "in-progress")
-          ? `<div style="margin-top:6px"><button onclick="event.stopPropagation();act('review-again',${jsq(t.path)})" title="ask the review bots about the PR's current head again; what they find goes back to the implementer">review again</button></div>` : ""}
-        ${can("done") && t.status !== "done" ? `<div style="margin-top:6px"><button onclick="event.stopPropagation();act('done',${jsq(t.path)})" title="close this out yourself: records what every PR on it was at that moment, merged or not">mark done</button></div>` : ""}
-        ${can("delete-task") ? `<div style="margin-top:6px"><button onclick="event.stopPropagation();actDanger('delete-task',${jsq(t.path)},${jsq(t.id)},${jsq(`Delete the task ${t.id} — ${(t.title || "").slice(0, 60)}?`)})" title="remove this task's document, worktree and local branch">delete</button></div>` : ""}
-        </div>`).join("") || `<div class="dim" style="font-size:12px">—</div>`}
+        <div class="task-actions">
+          ${can("promote") && t.status === "draft" ? `<button onclick="event.stopPropagation();act('promote',${jsq(t.path)})">promote</button>` : ""}
+          ${can("review-again") && (t.prs || []).length && !t.working && (t.status === "in-review" || t.status === "in-progress")
+            ? `<button onclick="event.stopPropagation();act('review-again',${jsq(t.path)})" title="ask the review bots about the PR's current head again; what they find goes back to the implementer">review again</button>` : ""}
+          ${can("done") && t.status !== "done" ? `<button onclick="event.stopPropagation();act('done',${jsq(t.path)})" title="close this out yourself: records what every PR on it was at that moment, merged or not">mark done</button>` : ""}
+          ${can("delete-task") ? `<button class="danger" onclick="event.stopPropagation();actDanger('delete-task',${jsq(t.path)},${jsq(t.id)},${jsq(`Delete the task ${t.id} — ${(t.title || "").slice(0, 60)}?`)})" title="remove this task's document, worktree and local branch">delete</button>` : ""}
+        </div>
+        </div>`).join("") || `<div class="empty-col">Nothing here.</div>`}
     </div>`;
   }).join(""));
 

@@ -280,6 +280,36 @@ assert_contains "the dashboard reads panel-owned repo memory" \
 
 # A card you cannot name is a card you have to open a file to identify.
 assert_contains "board cards print the task id" "$html" 'class="tid">${esc(t.id'
+
+# The board keeps every field a card showed (the user reads the cards to know what is going on),
+# grouped, with the actions in one footer; empty columns fold away until clicked.
+board_chk="$(python3 - "$PAGE" <<'PY'
+import re, sys
+s = open(sys.argv[1]).read()
+b = s[s.index('// board'):s.index('// activity')]
+problems = []
+for expr in ("t.description", "t.blocked_reason", "t.next_action", "t.project", "t.repo",
+             "t.assignee", "t.working", "t.stalled", "t.criteria.length", "t.unanswered.length",
+             "t.jira", "t.qa", "t.pr_status"):
+    if expr not in b:
+        problems.append("card lost " + expr)
+foot = b.find('class="task-actions"')
+if foot < 0:
+    problems.append("no task-actions footer")
+else:
+    for act in ("'promote'", "'review-again'", "'done'", "'delete-task'"):
+        if b.find(act, foot) < 0:
+            problems.append(act + " not in the footer")
+if 'expandedCols' not in s or 'class="col${' not in b:
+    problems.append("empty columns do not fold")
+css = s[s.index('<style>'):s.index('</style>')]
+task_rule = " ".join(m.group(1) for m in re.finditer(r'(?:^|\})\s*\.task\s*\{([^}]*)\}', css, re.M))
+if 'overflow-wrap: anywhere' not in task_rule:
+    problems.append("long strings do not wrap in cards")
+print("; ".join(problems) if problems else "OK")
+PY
+)"
+assert_eq "board cards keep every field, group actions, fold empty columns, wrap long text" "$board_chk" "OK"
 assert_contains "and needs-you rows do too" "$html" 'class="tid">${esc(a.id)}'
 assert_contains "the id tag is styled" "$html" ".tid {"
 
