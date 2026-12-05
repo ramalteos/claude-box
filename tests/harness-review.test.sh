@@ -260,6 +260,11 @@ assert_contains "the implementer is told to sign every reply" "$msg" "<!-- claud
 assert_contains "and that unsigned comments from our account are the owner's" "$msg" "without that signature"
 case "$msg" in *"a human decides"*) fail "a declined finding is left for a human" ;;
                *) ok "a declined finding is settled by the agent, not left for a human" ;; esac
+# The signature names the agent that wrote it, so the owner can tell who answered.
+assert_contains "the dev agent signs as the dev agent" "$(review_message "$SANDBOX/f.txt" lead-dev)" "— claude-box dev agent <!-- claude-box:agent -->"
+assert_contains "a software-engineer is a dev agent too" "$(review_message "$SANDBOX/f.txt" software-engineer)" "— claude-box dev agent"
+assert_contains "every box is told its own signature: qa" "$(role_system_prompt qa-reviewer 2>/dev/null)" "— claude-box qa agent <!-- claude-box:agent -->"
+assert_contains "every box is told its own signature: pm" "$(role_system_prompt project-manager 2>/dev/null)" "— claude-box pm agent"
 
 gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 1 bug; 0 misaligned; 0 smells. - **Bug**: BODY-ONLY"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
@@ -282,6 +287,21 @@ assert_contains "with its body" "$(cat "$SANDBOX/f.txt")" "please rename it"
 gql 1 aaa "R:me:CHANGES_REQUESTED:aaa:2099-01-01T00:00:00Z:my own"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "our own review is not" "$rc" "1"
+
+# --- approved work a box parked as blocked ----------------------------------------
+# Approved with a PR open, nothing is left for a box to do: the review bots, a human and the
+# merge gates take it from here. A box that parks it ("a human merges") stops the bot loop,
+# so the host moves it back to review and keeps the box's reason as a note.
+reset; task t1 blocked approved; task t2 blocked changes-requested
+for d in "$T/t1.md" "$T/t2.md"; do
+  sed -i.bak 's/^qa: \(.*\)$/qa: \1\
+blocked_reason: "a human merges"/' "$d" && rm -f "$d.bak"
+done
+board_normalise projects >/dev/null 2>&1
+assert_eq "an approved task with a PR is not blocked" "$(task_status "$T/t1.md")" "in-review"
+assert_eq "its reason is cleared" "$(task_field "$T/t1.md" blocked_reason | tr -d '"')" ""
+assert_contains "and kept as a note" "$(cat "$T/t1.md")" "a human merges"
+assert_eq "a task waiting on changes stays blocked" "$(task_status "$T/t2.md")" "blocked"
 
 # --- waiting for the bots -------------------------------------------------------
 reset; task t1 in-review approved

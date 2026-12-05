@@ -79,7 +79,9 @@ commits, no merging, no secrets. What follows is the engineering work on top of 
 10. **Report.** Set `status: in-review` (a draft PR is still in review), add the PR URL to
    `pr:`, and write `# Result`: what changed, how it was verified, what CI still has to
    settle, and what a reviewer should look at hardest. Reserve `status: blocked` for when
-   you could not open a PR at all.
+   you could not open a PR at all. Never block for review comments, a review bot that has not
+   approved, a merge only a human can do, or a dependency that has not merged yet: the host
+   runs the review bots, and it never merges a task before the tasks in its `depends_on`.
 
    Set `risk:` by the worst thing the change touches; the host labels the PR `risk:<level>`,
    so do not label it yourself:

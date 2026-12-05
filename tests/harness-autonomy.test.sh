@@ -198,4 +198,19 @@ CLAUDE_BOX_MAX_MERGES_PER_TICK=2 autonomy_merge full >/dev/null 2>&1
 assert_eq "the per-tick merge cap holds" "$(grep -c . "$SANDBOX/merged.log")" "2"
 
 rm -rf "$TICK_DIR"
+# Merge order is the host's: a task never merges before what it depends on, so a reviewer can
+# approve the code without holding its verdict back for the order.
+: > "$SANDBOX/merged.log"
+review child approved in-review 8
+sed -i.bak 's|^qa: approved$|qa: approved\
+depends_on: [ /projects/demo/tasks/parent.md ]|' "$INST/projects/demo/tasks/child.md"
+printf -- '---\ntype: Task\nstatus: in-review\ntarget_repo: demo-repo\nqa: approved\n---\n' > "$INST/projects/demo/tasks/parent.md"
+out="$(autonomy_merge full 2>&1)"
+assert_fails "a task whose dependency is not done is not merged" grep -q 'pull/8' "$SANDBOX/merged.log"
+assert_contains "and the host says what it waits for" "$out" "parent.md"
+sed -i.bak 's/^status: in-review$/status: done/' "$INST/projects/demo/tasks/parent.md"
+autonomy_merge full >/dev/null 2>&1
+assert_ok "once the dependency is done, it merges" grep -q 'pull/8' "$SANDBOX/merged.log"
+rm -f "$INST/projects/demo/tasks/"*.bak
+
 summary

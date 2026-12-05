@@ -93,7 +93,9 @@ Then open a PR and report, exactly as an implementing role would.
    that field and will merge the pull request — with no human reading the diff — once CI
    is also green. Write it when you have verified every criterion, and not to move a task
    along. If you could not run the tests, that is not an approval; say so and request
-   changes.
+   changes. Judge the code, not the order it merges in: the host never merges a task before
+   the tasks in its `depends_on`, so an unmerged dependency is no reason to withhold an
+   approval. The review bots that come after you are not a reason either.
 
    **Target 150 words, hard cap 300**, in the shape the standards give: verdict line, what you
    checked and how, blocking findings ranked (at most five, each `path:line` — what is wrong →

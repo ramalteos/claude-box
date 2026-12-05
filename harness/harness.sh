@@ -428,13 +428,34 @@ using the full budget — finishing early is the better outcome.
 EOF_TB
 }
 
+# Every agent posts on GitHub as the human's own login. The signature says which agent wrote a
+# comment; its marker (REVIEW_SIGN) is how the host tells an agent's reply from the human's.
+agent_label() {
+  case "$1" in
+    lead-dev|software-engineer) echo dev ;;
+    qa-reviewer)                echo qa ;;
+    project-manager)            echo pm ;;
+    *)                          echo "$1" ;;
+  esac
+}
+agent_signature() { printf -- '— claude-box %s agent %s' "$(agent_label "$1")" "$REVIEW_SIGN"; }
+
+signature_doc() {
+  printf '## Signing what you post on GitHub\n\n'
+  printf 'You post on GitHub as the human who owns this login. End every PR comment, review and\n'
+  printf 'thread reply you post with this line, exactly:\n\n    %s\n\n' "$(agent_signature "$1")"
+  printf 'A comment from this login without that marker is the human'"'"'s own: weigh it above\n'
+  printf 'any review bot'"'"'s.\n'
+}
+
 role_system_prompt() {
   local role="$1" repo="${2:-}"
-  printf '%s\n\n---\n\n%s\n\n---\n\n%s\n\n---\n\n%s\n\n---\n\n%s\n\n---\n\n%s\n' \
+  printf '%s\n\n---\n\n%s\n\n---\n\n%s\n\n---\n\n%s\n\n---\n\n%s\n\n---\n\n%s\n\n---\n\n%s\n' \
     "$(strip_frontmatter "$INSTANCE/.claude/agents/$role.md")" \
     "$(cat "$HARNESS_DIR/overlay.md")" \
     "$(standards_doc)" \
     "$(time_budget_doc)" \
+    "$(signature_doc "$role")" \
     "$(repo_preamble "$repo")" \
     "$(memory_preamble "$repo")"
 }
@@ -1243,7 +1264,8 @@ review_wait() {  # <doc> — wait for the bots asked about the current heads; 1 
   return 0
 }
 
-review_message() {  # <findings file> → what the implementer is told
+review_message() {  # <findings file> [role] → what the implementer is told
+  local sign; sign="$(agent_signature "${2:-lead-dev}")"
   cat <<'MSG'
 The pull request has review comments nobody has answered yet — from review bots (CodeRabbit,
 alteos-dave-ai) or from people. They are listed below; read each one in full on GitHub before
@@ -1261,9 +1283,13 @@ For each finding:
 - A finding in a review's body (no thread): answer it in one PR comment, point by point, with
   the same `Fixed in <short sha>: …` lines.
 
+MSG
+  cat <<MSG
 End every reply and PR comment with this line, so people and bots can tell your replies from
 the owner's:
-  — claude-box agent <!-- claude-box:agent -->
+  $sign
+MSG
+  cat <<'MSG'
 We share one GitHub login with the person who owns it. A comment from our login
 without that signature is the owner's own: weigh it above any bot's. If one is really your own
 earlier reply (from before replies were signed), answer it with a signed one-line reply and
@@ -1842,7 +1868,7 @@ autonomy_promote() {
 # The host merges — the boxes cannot (gh pr merge is denied at the policy layer). Every
 # gate is checked here, against live gh state rather than against what a document claims.
 autonomy_merge() {
-  local mode="$1" merged=0 f status qa prs pr state head recorded
+  local mode="$1" merged=0 f status qa prs pr state head recorded waits dep
   [ "$mode" = full ] || return 0
   command -v "$GH_BIN" >/dev/null 2>&1 || { note "autonomy(full): no gh on PATH — not merging"; return 0; }
 
@@ -1854,6 +1880,18 @@ autonomy_merge() {
     qa="$(task_field "$f" qa)"
     if [ "$qa" != approved ]; then
       note "autonomy(full): ${f#"$INSTANCE"/} has no qa: approved — leaving it"
+      continue
+    fi
+    # Merge order is the host's, so a reviewer approves the code without holding its verdict
+    # back for the order: a task never merges before everything it depends on is done.
+    waits=""
+    while IFS= read -r dep; do
+      dep="${dep#/}"
+      [ -n "$dep" ] && [ -f "$INSTANCE/$dep" ] || continue
+      [ "$(task_status "$INSTANCE/$dep")" = done ] || waits="$waits $dep"
+    done < <(fm_list_items "$f" depends_on 2>/dev/null)
+    if [ -n "$waits" ]; then
+      note "autonomy(full): ${f#"$INSTANCE"/} waits for$waits to merge first — not merging"
       continue
     fi
     prs="$(awk -F'[][]' '/^pr:/ { print $2; exit }' "$f" | tr -d ' "' | tr ',' '\n')"
@@ -2709,7 +2747,7 @@ clear_dead_box_markers() {
 # work, so one pass of the truth the host can see beats a human editing frontmatter.
 # Read-only about worktrees and branches — this only rewrites status fields.
 board_normalise() {
-  local scope="$1" t doc prs
+  local scope="$1" t doc prs reason
   clear_dead_box_markers
   while IFS= read -r t; do
     [ -n "$t" ] || continue
@@ -2721,8 +2759,19 @@ board_normalise() {
           note "  $t: qa verdict handed verification to a human — recorded as changes-requested" ;;
     esac
     [ "$(task_status "$doc")" = blocked ] || continue
-    [ -z "$(task_field "$doc" blocked_reason)" ] || continue
     prs="$(fm_list_count "$doc" pr)"
+    reason="$(task_field "$doc" blocked_reason)"
+    # Approved with a PR open, nothing is left for a box to do: the review bots, a human and
+    # the merge gates take it from here. A box that parks it ("a human merges", "the bot has
+    # not approved") stops the bot loop instead, so the host moves it back to review.
+    if [ -n "$reason" ] && [ "$prs" -gt 0 ] && [ "$(task_field "$doc" qa)" = approved ]; then
+      set_task_field "$doc" status in-review
+      set_task_field "$doc" blocked_reason '""'
+      task_append_note "$doc" "- host $(date -u +%Y-%m-%d): was blocked (${reason}) — approved with a PR open is in review: the review bots, a human and the merge gates take it from here"
+      note "  $t: approved with a PR open but blocked — moved to in-review"
+      continue
+    fi
+    [ -z "$reason" ] || continue
     if [ "$prs" -gt 0 ]; then
       set_task_field "$doc" status in-review
       note "  $t: blocked with no reason but PR open — moved to in-review"
@@ -4069,7 +4118,7 @@ Then check whether your base branch moved and rebase onto it if it did."
       if review_findings "$doc" "$findings"; then
         verb="$verb
 
-$(review_message "$findings")"
+$(review_message "$findings" "$role")"
       fi
       run_role_sync "$role" "$t" "$trepo" "$verb" || true
     fi
@@ -4174,7 +4223,7 @@ criterion, and hand it back for review. Never ask a human to run anything locall
       fi
       echo "  review comments on the pull request — sending them back"
       review_send_back "$doc" "$findings" "harness do"
-      run_role_sync "$role" "$t" "$trepo" "$(review_message "$findings")" || true
+      run_role_sync "$role" "$t" "$trepo" "$(review_message "$findings" "$role")" || true
       round=$((round + 1))
     done
     # "· t5 is in-review" told you nothing about why its PR is still a draft. If review rounds
