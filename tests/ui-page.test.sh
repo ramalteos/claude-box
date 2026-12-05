@@ -199,6 +199,18 @@ PY
 )"
 assert_eq "links, headings and focus are styled globally and correctly" "$css_glob" "OK"
 
+# The header is one row of three groups; the panel path is shortened with the full path on hover.
+hdr="$(python3 - "$PAGE" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+h = s[s.index('<header>'):s.index('</header>')]
+pos = [h.find('class="%s"' % c) for c in ("brand", "status", "actions")]
+print("OK" if all(p >= 0 for p in pos) and pos == sorted(pos) else "groups missing or out of order: %s" % pos)
+PY
+)"
+assert_eq "the header has brand, status and actions groups in order" "$hdr" "OK"
+assert_contains "the panel path carries its full value on hover" "$(cat "$PAGE")" "slug.title = s.instance"
+
 # --- no use-before-definition in render() --------------------------------------
 # `const` is hoisted into a temporal dead zone, so calling a helper defined further down
 # throws "Cannot access 'n' before initialization" — at runtime, in the browser, with the

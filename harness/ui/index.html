@@ -37,8 +37,27 @@ body {
 header {
   position: sticky; top: 0; z-index: 10; backdrop-filter: blur(10px);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
-  border-bottom: 1px solid var(--line); padding: 14px 20px;
-  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--line); padding: 10px 20px;
+  display: flex; align-items: center; gap: var(--space-4); flex-wrap: nowrap;
+}
+/* One row: brand, then status pills that scroll sideways rather than wrap, then actions. */
+.brand { display: flex; align-items: baseline; gap: var(--space-2); flex: none; min-width: 0; }
+.brand h1 { white-space: nowrap; }
+.slug {
+  font-family: var(--mono); font-size: var(--text-sm); color: var(--ink-3);
+  max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.status {
+  display: flex; align-items: center; gap: var(--space-2); flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; scrollbar-width: none;
+}
+.status::-webkit-scrollbar { display: none; }
+.actions { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+#actionbar { display: contents; }
+@media (max-width: 900px) {
+  header { flex-wrap: wrap; row-gap: var(--space-2); }
+  .actions { margin-left: auto; }
+  .status { order: 3; flex-basis: 100%; }
 }
 h1 { font-size: 15px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
 h1 span { color: var(--ink-3); font-weight: 450; }
@@ -222,16 +241,22 @@ tr:hover td { background: var(--panel-2); }
 </head>
 <body>
 <header>
-  <h1 id="title">claude-box harness <span id="slug"></span></h1>
-  <span class="pill" id="lock"><span class="dot"></span><span>lock</span></span>
-  <span class="pill" id="autonomy">–</span>
-  <span class="pill" id="capacity">–</span>
-  <span class="pill" id="lasttick">–</span>
-  <span class="pill" id="spend">–</span>
-  <span class="spacer"></span>
-  <button id="notify" onclick="Notification.requestPermission()">notify me</button>
-  <span id="actionbar"></span>
-  <span class="pill"><span class="dot live"></span><span id="refreshed">live</span></span>
+  <div class="brand">
+    <h1 id="title">claude-box <span>harness</span></h1>
+    <span class="slug" id="slug"></span>
+  </div>
+  <div class="status">
+    <span class="pill" id="lock"><span class="dot"></span><span>lock</span></span>
+    <span class="pill" id="autonomy">–</span>
+    <span class="pill" id="capacity">–</span>
+    <span class="pill" id="lasttick">–</span>
+    <span class="pill" id="spend">–</span>
+  </div>
+  <div class="actions">
+    <button id="notify" onclick="Notification.requestPermission()">notify me</button>
+    <span id="actionbar"></span>
+    <span class="pill"><span class="dot live"></span><span id="refreshed">live</span></span>
+  </div>
 </header>
 
 <main>
@@ -418,7 +443,9 @@ function render(s) {
     if (el) el.textContent = count ? (cap && count >= cap ? `(${count}, newest first)` : `(${count})`) : "";
   };
 
-  document.getElementById("slug").textContent = s.instance;
+  const slug = document.getElementById("slug");
+  slug.textContent = String(s.instance || "").split("/").filter(Boolean).pop() || s.instance || "";
+  slug.title = s.instance;
 
   const lock = document.getElementById("lock");
   const held = s.lock.held && s.lock.alive;
