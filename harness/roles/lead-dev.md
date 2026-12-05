@@ -61,8 +61,12 @@ commits, no merging, no secrets. What follows is the engineering work on top of 
    your change, and say in the body which PR it sits on top of. Opening it against the default
    branch shows your dependency's work as if it were yours.
    - **The base stays the dependency's branch until that PR merges.** Never retarget a
-     stacked PR to the default branch and never close and reopen a PR. CI runs on every PR,
-     whatever its base; to run it again, push a commit or `gh run rerun <run id>`.
+     stacked PR to the default branch and never close and reopen a PR. Some repositories run
+     their test jobs only on PRs into the default branch (services-monorepo's service pipeline
+     is one: `pull-request.yaml` checks `github.base_ref`). There, a stacked PR has no test
+     run until its dependency merges: say so in `# Result`, wait for the merge, then retarget
+     the PR to the default branch so CI runs. To run CI again, push a commit or
+     `gh run rerun <run id>`.
    - **Base moved: rebase.** `git fetch`, `git rebase origin/<base>`, then
      `git push --force-with-lease`. Merge the base in instead only when your task says not to
      force-push (a PR that carries someone else's commits).

@@ -3664,8 +3664,9 @@ default branch, this is a STACKED pull request: open it with \`gh pr create --ba
 so the diff shows only your change, and say in the body which PR it sits on top of. Opening it
 against the default branch instead would show your dependency's work as if it were yours, which
 is what makes a stack look like a pile. Keep that base until the dependency merges: never
-retarget the PR to the default branch and never close and reopen it (CI runs on every PR; to
-run it again, push or use \`gh run rerun\`). When the base moves, rebase onto it and push with
+retarget the PR to the default branch and never close and reopen it. If the repository runs its
+test jobs only on PRs into the default branch, the stacked PR waits for its dependency to merge
+and is retargeted then; to run CI again, push or use \`gh run rerun\`. When the base moves, rebase onto it and push with
 \`--force-with-lease\`; merge it in instead only when the task says not to force-push."
   fi
   task_merge_state "$INSTANCE/$task" "$task" "$repo"
