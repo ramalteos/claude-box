@@ -53,7 +53,7 @@ remembering — propose it. One file per proposal, at
 ---
 tier: global | repo
 repo: <repo-name>        # required when tier is repo
-evidence: <task path, PR link, or file:line that proves it>
+evidence: "<task path, PR link, or file:line that proves it>"   # quoted: a PR number after " #" would be cut off
 ---
 
 One or two sentences stating the learning as an instruction to a future agent.

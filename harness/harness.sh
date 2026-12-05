@@ -1502,6 +1502,9 @@ tick_body() {
   [ "${pruned:-0}" -gt 0 ] 2>/dev/null && note "pruned $pruned history item(s) older than ${CLAUDE_BOX_HISTORY_DAYS}d"
 
   local snap_pre="$TICK_DIR/status-pre.tsv" snap_mid="$TICK_DIR/status-mid.tsv" snap_post="$TICK_DIR/status-post.tsv"
+  # Normalise before every snapshot: a board value a box wrote into `status` out of habit is a
+  # move on the board, and a `ready` among them must meet the promotion guard like any other.
+  okf_normalise projects
   status_snapshot > "$snap_pre"
   local verdicts_pre="$TICK_DIR/verdicts-pre.tsv" verdicts_mid="$TICK_DIR/verdicts-mid.tsv"
   local owners="$TICK_DIR/verdict-owners.tsv"
@@ -1535,6 +1538,7 @@ tick_body() {
       -p "Run ONE tick of your project-manager procedure. Reconcile task documents against live git/gh state, refine drafts, and for every human-promoted 'ready' task write a dispatch intent file as described in your system prompt. Do not promote and do not merge. End with a short summary of deltas, dispatch intents written, and what awaits the human."
     wait_for_box "$pm_name" "$pm_exit" "$pm_log" || note "PM tick timed out"
     note "PM tick exit $(cat "$pm_exit" 2>/dev/null || echo unknown) — log: $pm_log"
+    okf_normalise projects
     status_snapshot > "$snap_mid"
     revert_promotions "$snap_pre" "$snap_mid" project-manager
     verdict_guard "$verdicts_pre" "$owners" project-manager
@@ -1602,6 +1606,7 @@ PY
       [ -n "$nm" ] || continue
       wait_for_box "$nm" "$INSTANCE_STATE/exits/$nm" "$STATE_HOME/logs/$nm.log" || true
     done <<< "$names"
+    okf_normalise projects
     status_snapshot > "$snap_post"
     revert_promotions "$snap_mid" "$snap_post" "role boxes"
     verdict_guard "$verdicts_mid" "$owners" "role boxes"
@@ -1675,6 +1680,7 @@ cmd_harness_loop() {
 }
 
 cmd_harness_status() {
+  local CB_OKF_GUARD=off
   resolve_instance "${1:-}"
   local last pid
   echo "instance:  $INSTANCE"
@@ -1739,6 +1745,9 @@ memory_accept() {
   esac
   mkdir -p "$(dirname "$dst")"
   cp "$file" "$dst"
+  # Accepted memory joins the panel bundle: quote what YAML would misread (a ': ', or a ' #' that
+  # would cut the evidence at a PR number). What cannot be repaired is said, not hidden.
+  python3 "$OKF_PY" fix "$dst" 2>&1 | sed 's/^/  /' || true
   rm -f "$file"
   echo "accepted -> $dst"
   [ "$tier" = repo ] && echo "  (scoped to $repo; commit it in this panel to share it with your team)"
@@ -2211,9 +2220,27 @@ project nobody can cancel.")
 # tool should do, so this rewrites the item in place and leaves the formatting alone.
 answer_write() {
   local file="$1" index="$2" answer="$3"
-  python3 - "$file" "$index" "$answer" <<'PY_ANSWER' || return $?
+  python3 - "$file" "$index" "$answer" "$HARNESS_DIR" <<'PY_ANSWER' || return $?
 import re, sys
 path, index, answer = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+sys.path.insert(0, sys.argv[4])
+import okf
+
+def answered(item):
+    """The item with the answer appended, written so it reads back exactly: an apostrophe is
+    doubled inside '...', a double quote is downgraded inside "...", and a plain item becomes a
+    double-quoted one so neither ': ' nor ' #' in the answer can change how it reads."""
+    clean = answer.strip()
+    if item[:1] in "\"'" and item[-1:] == item[:1] and len(item) > 1:
+        q, inner = item[:1], item[1:-1].rstrip()
+    else:
+        q, inner = '"', item.rstrip().replace("\\", "\\\\").replace('"', "'")
+    if q == "'":
+        clean = clean.replace("'", "''")
+    else:
+        clean = clean.replace("\\", "\\\\").replace('"', "'")
+    return "%s%s --- %s%s" % (q, inner, clean, q)
+
 text = open(path, errors="replace").read()
 if not text.startswith("---"):
     raise SystemExit("not a frontmatter document")
@@ -2240,38 +2267,26 @@ if not rest.lstrip().startswith("["):
     if index < 1 or index > len(spans):
         raise SystemExit("no question %d" % index)
     a, b = spans[index - 1]
-    stripped = front[a:b].strip()
-    clean = answer.replace('"', "'").strip()
-    if stripped[:1] in "\"'" and stripped[-1:] == stripped[:1] and len(stripped) > 1:
-        q, inner = stripped[:1], stripped[1:-1].rstrip()
-        replacement = "%s%s --- %s%s" % (q, inner, clean, q)
-    else:
-        replacement = "%s --- %s" % (stripped.rstrip(), clean)
-    open(path, "w").write(front[:a] + replacement + front[b:] + body)
+    open(path, "w").write(front[:a] + answered(front[a:b].strip()) + front[b:] + body)
     raise SystemExit(0)
 
 start = match.end() + rest.index("[")
+# Brackets and commas count only outside quotes and comments, read the way okf.py reads them.
+marks, _ = okf.states(front[start:], flow=True)
 depth, i = 0, start
 while i < len(front):
-    if front[i] == "[":
+    if marks[i - start] == "o" and front[i] == "[":
         depth += 1
-    elif front[i] == "]":
+    elif marks[i - start] == "o" and front[i] == "]":
         depth -= 1
         if depth == 0:
             break
     i += 1
 inner_start, inner_end = start + 1, i
 
-# Split the raw inner text into item spans, ignoring commas inside quotes.
-spans, cur_start, quote = [], inner_start, None
+spans, cur_start = [], inner_start
 for j in range(inner_start, inner_end):
-    ch = front[j]
-    if quote:
-        if ch == quote:
-            quote = None
-    elif ch in "\"'":
-        quote = ch
-    elif ch == ",":
+    if marks[j - start] == "o" and front[j] == ",":
         spans.append((cur_start, j))
         cur_start = j + 1
 spans.append((cur_start, inner_end))
@@ -2282,15 +2297,7 @@ if index < 1 or index > len(spans):
 a, b = spans[index - 1]
 raw = front[a:b]
 stripped = raw.strip()
-# A double quote inside a double-quoted YAML scalar would need escaping; a single quote
-# reads the same to the project-manager and cannot break the document.
-clean = answer.replace('"', "'").strip()
-if stripped[:1] in "\"'" and stripped[-1:] == stripped[:1]:
-    q = stripped[:1]
-    inner = stripped[1:-1].rstrip()
-    replacement = raw.replace(stripped, "%s%s --- %s%s" % (q, inner, clean, q), 1)
-else:
-    replacement = raw.replace(stripped, "%s --- %s" % (stripped.rstrip(), clean), 1)
+replacement = raw.replace(stripped, answered(stripped), 1)
 
 open(path, "w").write(front[:a] + replacement + front[b:] + body)
 PY_ANSWER
@@ -2443,7 +2450,7 @@ $list
 For every entry in an open_questions list that contains ' --- ', the text after the delimiter is the human's answer. For each one:
   1. Fold the answer into the task where it belongs — # Context, acceptance_criteria, or # Notes — so the task is complete without the question.
   2. DELETE that entry from open_questions. No answered-question history is kept.
-  3. If the answer says to skip, drop, defer or hand the work to someone else, set that task's status to cancelled and record why in # Notes. Do not implement work the human declined.
+  3. If the answer says to skip, drop, defer or hand the work to someone else, set that task's \`x-workflow\` to cancelled and record why in # Notes. Do not implement work the human declined.
   4. If the answer raises a NEW question rather than settling it, leave a fresh numbered entry saying exactly what you still need. Do not invent an answer.
 Adjust acceptance_criteria where the answer changes them. Do NOT set any task to ready — promotion is not yours. Then report, per task, what you folded in and what you changed.")
 
@@ -2839,21 +2846,37 @@ clear_dead_box_markers() {
 # an open pull request is not a block, it is a review nobody moved. Run before gathering
 # work, so one pass of the truth the host can see beats a human editing frontmatter.
 # Read-only about worktrees and branches — this only rewrites status fields.
-board_normalise() {
-  local scope="$1" t doc prs reason f kind a b c
-  clear_dead_box_markers
-  # OKF: repair frontmatter where the repair is unambiguous, move a board value an agent left in
-  # `status` to `x-workflow`, and derive lifecycle again. What cannot be repaired is reported
-  # and recorded for the dashboard, never skipped: a skipped task is a hidden one.
-  : > "$INSTANCE_STATE/okf-findings.tsv"
+# okf_normalise <bundle-relative path>…: repair frontmatter where the repair is unambiguous, move
+# a board value an agent left in `status` to `x-workflow`, and derive lifecycle again. Runs before
+# the host reads the board: at every tick, after every box, and on --resume. What cannot be
+# repaired is reported and recorded for the dashboard, never skipped: a skipped task is hidden.
+okf_normalise() {
+  local findings="$INSTANCE_STATE/okf-findings.tsv" keep line p f kind a b c
+  keep="$(mktemp)"
+  if [ -f "$findings" ]; then
+    while IFS= read -r line; do
+      for p in "$@"; do
+        case "$line" in ("$p"$'\t'*|"$p"/*) continue 2 ;; esac
+      done
+      printf '%s\n' "$line"
+    done < "$findings" > "$keep"
+  fi
+  mv -f "$keep" "$findings"
   while IFS=$'\t' read -r f kind a b c; do
     case "$kind" in
       (moved)   note "  $f: board value '$a' moved from status to x-workflow" ;;
       (invalid) note "  invalid frontmatter in $f:$a — ${c:-$b}"
-                printf '%s\t%s\t%s\n' "$f" "$a" "${c:-$b}" >> "$INSTANCE_STATE/okf-findings.tsv" ;;
+                printf '%s\t%s\t%s\n' "$f" "$a" "${c:-$b}" >> "$findings" ;;
     esac
-  done < <(cd "$INSTANCE" && find "$scope" -type f -name '*.md' ! -name index.md ! -name log.md -print0 2>/dev/null \
+  done < <(cd "$INSTANCE" && find "$@" -type f -name '*.md' ! -name index.md ! -name log.md -print0 2>/dev/null \
              | xargs -0 python3 "$OKF_PY" normalise 2>/dev/null)
+  return 0
+}
+
+board_normalise() {
+  local scope="$1" t doc prs reason
+  clear_dead_box_markers
+  okf_normalise "$scope"
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     doc="$INSTANCE/$t"
@@ -3150,7 +3173,14 @@ ensure_task_worktree() {
 # --- stop everything -----------------------------------------------------------
 # `claude-box stop --all` stops BOXES, and the driver then cheerfully dispatches the next
 # task — so stopping a run took two commands and knowing that. One command now.
+# Drivers of any panel: `harness do` holds no lock and spends long stretches with no box running.
+harness_drivers() {
+  pgrep -f 'claude-box harness (do|loop|tick)' 2>/dev/null | grep -vx "$$" || true
+}
+
 cmd_harness_stop() {
+  # Stopping must work on a panel this harness would refuse: stop, then migrate.
+  local CB_OKF_GUARD=off
   local inst="" keep_lock=0
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -3164,7 +3194,7 @@ cmd_harness_stop() {
 
   # 1. The drivers first. Killing boxes while a driver lives just starts the next task.
   local drivers
-  drivers="$(pgrep -f 'claude-box harness (do|loop|tick)' 2>/dev/null || true)"
+  drivers="$(harness_drivers)"
   if [ -n "$drivers" ]; then
     printf '%s\n' "$drivers" | while IFS= read -r pid; do
       [ -n "$pid" ] || continue
@@ -3760,6 +3790,9 @@ Follow your role definition and the executor rules in your system prompt. Report
   run_box_bg "$name" isolated "$log" "$INSTANCE_STATE/exits/$name" "${claude_args[@]}"
   wait_for_box "$name" "$INSTANCE_STATE/exits/$name" "$log" || true
   code="$(cat "$INSTANCE_STATE/exits/$name" 2>/dev/null || echo unknown)"
+  # Before anything reads the board: a role that wrote `status: blocked` out of habit has blocked
+  # the task, and reading it as in-progress would send it straight back to ready.
+  okf_normalise "$task"
   verdict_guard "$vbefore" "$vowners" "$role"
   [ "$(content_hash "$INSTANCE/$task")" = "$chash" ] || stamp_generated "$INSTANCE/$task" "$role/$model"
   [ "$role" = qa-reviewer ] && approval_settle "$INSTANCE/$task" "$vheads"
@@ -3814,7 +3847,7 @@ okf_cache() {  # <doc>
   c="$dir/${doc//\//%}"
   if [ ! "$c" -nt "$doc" ]; then
     mkdir -p "$dir" 2>/dev/null || true
-    { python3 "$OKF_PY" dump "$doc" > "$c.$$" && mv -f "$c.$$" "$c"; } || rm -f "$c.$$"
+    python3 "$OKF_PY" dump "$doc" "$c" || rm -f "$c"
   fi
   printf '%s\n' "$c"
 }
@@ -4394,14 +4427,27 @@ cmd_harness_migrate_okf() {
   fi
   boxes="$(engine_running_boxes 2>/dev/null | grep "^claude-box-h-$INSTANCE_SLUG-" || true)"
   [ -z "$boxes" ] || die "boxes are working this panel — stop them first: $(printf '%s ' $boxes)"
+  [ -z "$(harness_drivers)" ] || die "a harness do, loop or tick is running — stop it first: claude-box harness stop"
   lock_acquire
   trap 'lock_release' EXIT INT TERM
+  echo "migrate-okf — $INSTANCE"
+  # Nothing to change means no backup: a run like that must never stand in for the backup taken
+  # before the real migration, which is the only way back for a panel that is not a git repo.
+  if python3 "$OKF_PY" migrate "$INSTANCE" --dry-run | grep -q '^nothing to migrate'; then
+    echo "  nothing to migrate: the panel is already OKF v0.3"
+    lock_release
+    trap - EXIT INT TERM
+    return 0
+  fi
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  backup="$INSTANCE_STATE/okf-migrate-backup-$ts.tgz"
+  backup="$INSTANCE_STATE/okf-migrate-backup-$ts-$$.tgz"
+  [ ! -e "$backup" ] || die "backup $backup already exists — nothing was changed"
   tar czf "$backup" -C "$INSTANCE" --exclude ./_wt --exclude ./.harness . \
     || die "could not write the backup $backup — nothing was changed"
-  echo "migrate-okf — $INSTANCE"
   echo "  backup: $backup"
+  # The read cache would still hold the migrated fields after a restore, whose files keep their
+  # old modification times, so the way back clears it.
+  echo "  to undo: tar xzf $backup -C $INSTANCE && rm -rf $INSTANCE_STATE/okf-cache"
   python3 "$OKF_PY" migrate "$INSTANCE"
   if [ "$keep_roles" = 0 ]; then
     cmd_harness_init "$INSTANCE" >/dev/null 2>&1 || note "could not refresh the roles — run: claude-box harness init $INSTANCE"

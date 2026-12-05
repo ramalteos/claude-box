@@ -184,6 +184,143 @@ class CheckCases(unittest.TestCase):
         paths = sorted(os.path.relpath(f.path, fx.dir) for f in okf.check(fx.dir))
         self.assertEqual(paths, ["log.md", "projects/p/index.md"])
 
+    def test_check_warns_on_a_status_that_is_not_lifecycle(self):
+        fx = Fixture()
+        fx.write("knowledge/d.md", doc("type: Decision\nstatus: accepted"))
+        found = okf.check(fx.dir)
+        self.assertEqual([f.key for f in found], ["status"])
+        self.assertTrue(found[0].message.startswith("warning:"))
+
+
+class QuoteCases(unittest.TestCase):
+    def test_an_apostrophe_inside_a_plain_flow_item_is_text(self):
+        d = okf.parse(doc("tags: [Login doesn't break, works]\nqa: approved\nx-workflow: ready"))
+        self.assertEqual(d.fields["tags"], ["Login doesn't break", "works"])
+        self.assertEqual((d.fields["qa"], d.fields["x-workflow"]), ("approved", "ready"))
+        self.assertEqual(d.findings, [])
+
+    def test_set_key_on_a_list_with_an_apostrophe_keeps_later_keys(self):
+        fx = Fixture()
+        p = fx.write("t.md", doc("tags: [don't-merge]\nqa: approved\nx-workflow: ready"))
+        okf.set_key(p, "tags", ["a"])
+        d = okf.read(p)
+        self.assertEqual((d.fields["tags"], d.fields["qa"], d.fields["x-workflow"]), (["a"], "approved", "ready"))
+
+    def test_escapes_inside_quoted_scalars(self):
+        d = okf.parse(doc('a: "x \\" # y"\nb: \'it\'\'s # z\'\nc: [ "p \\" q", r ]'))
+        self.assertEqual((d.fields["a"], d.fields["b"]), ('x " # y', "it's # z"))
+        self.assertEqual(d.fields["c"], ['p " q', "r"])
+        self.assertEqual(d.findings, [])
+
+
+class HashCases(unittest.TestCase):
+    def test_a_hash_reference_in_a_plain_value_is_kept_and_flagged(self):
+        d = okf.parse(doc("evidence: see PR #3085 for the fix\nnote: plain  # a real comment"), path="m.md")
+        self.assertEqual(d.fields["evidence"], "see PR #3085 for the fix")
+        self.assertEqual(d.fields["note"], "plain")
+        self.assertEqual([f.key for f in d.findings], ["evidence"])
+
+    def test_fix_quotes_the_whole_value_and_keeps_a_real_comment(self):
+        fx = Fixture()
+        p = fx.write("m.md", doc("evidence: note: see PR #3085 for the fix\ntier: repo   # required\n"
+                                 "title: a: b  # keep me"))
+        self.assertEqual(okf.fix(p), [])
+        text = text_of(p)
+        self.assertIn('evidence: "note: see PR #3085 for the fix"\n', text)
+        self.assertIn("tier: repo   # required\n", text)
+        self.assertIn('title: "a: b"  # keep me\n', text)
+        self.assertEqual(okf.get(p, "evidence"), "note: see PR #3085 for the fix")
+
+    def test_a_commented_item_in_a_multiline_flow_list_keeps_the_rest(self):
+        d = okf.parse(doc('pr: [ "a",  # first\n  "b" ]\nqa: x'))
+        self.assertEqual((d.fields["pr"], d.fields["qa"]), (["a", "b"], "x"))
+
+
+class BlockScalarCases(unittest.TestCase):
+    def test_block_scalars_read(self):
+        d = okf.parse(doc("blocked_reason: |\n  line one\n  line two\nnext: x\nfolded: >-\n  a\n  b"))
+        self.assertEqual(d.fields["blocked_reason"], "line one\nline two\n")
+        self.assertEqual((d.fields["next"], d.fields["folded"]), ("x", "a b"))
+        self.assertEqual(d.findings, [])
+
+    def test_fix_leaves_block_scalars_alone(self):
+        fx = Fixture()
+        text = doc("blocked_reason: |\n  a: b\nitems:\n  - |\n    x")
+        p = fx.write("t.md", text)
+        okf.fix(p)
+        self.assertEqual(text_of(p), text)
+
+
+class TempFileCases(unittest.TestCase):
+    def test_a_write_does_not_depend_on_a_fixed_temp_name(self):
+        fx = Fixture()
+        p = fx.write("t.md", doc("type: Task\nx-workflow: draft"))
+        os.chmod(p, 0o640)
+        os.mkdir(p + ".okf-tmp")
+        okf.set_key(p, "x-workflow", "ready")
+        self.assertEqual(okf.get(p, "x-workflow"), "ready")
+        self.assertEqual(os.stat(p).st_mode & 0o777, 0o640)
+        self.assertEqual([n for n in os.listdir(fx.dir) if n not in ("t.md", "t.md.okf-tmp")], [])
+
+    def test_dump_writes_a_cache_file(self):
+        fx = Fixture()
+        p = fx.write("t.md", doc("type: Task\nx-workflow: ready"))
+        cache = os.path.join(fx.dir, "cache")
+        r = cli("dump", p, cache)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("S\tx-workflow\tready", text_of(cache))
+        self.assertLessEqual(os.stat(cache).st_mtime, os.stat(p).st_mtime + 5)
+
+
+class NormaliseCases(unittest.TestCase):
+    def norm(self, front: str):
+        fx = Fixture()
+        p = fx.write("t.md", doc(front))
+        moved, left = okf.normalise(p)
+        d = okf.read(p)
+        return moved, left, d.fields.get("x-workflow"), d.fields.get("status")
+
+    def test_a_board_value_in_status_moves_even_when_x_workflow_exists(self):
+        moved, _, workflow, status = self.norm("type: Task\nx-workflow: in-progress\nstatus: in-review")
+        self.assertEqual((moved, workflow, status), ("in-review", "in-review", "draft"))
+        self.assertEqual(self.norm("type: Task\nx-workflow: draft\nstatus: cancelled")[2:], ("cancelled", "deprecated"))
+        self.assertEqual(self.norm("type: Task\nx-workflow: in-progress\nstatus: blocked")[2:], ("blocked", "draft"))
+        self.assertEqual(self.norm("type: Project\nx-workflow: active\nstatus: done")[2:], ("done", "stable"))
+
+    def test_draft_in_status_is_lifecycle_once_the_board_has_a_column(self):
+        moved, _, workflow, status = self.norm("type: Task\nx-workflow: in-progress\nstatus: draft")
+        self.assertEqual((moved, workflow, status), (None, "in-progress", "draft"))
+
+    def test_an_unknown_status_on_a_board_document_is_kept_and_reported(self):
+        moved, left, workflow, status = self.norm("type: Task\nx-workflow: ready\nstatus: wip")
+        self.assertEqual((moved, workflow, status), (None, "ready", "wip"))
+        self.assertEqual([f.key for f in left], ["status"])
+
+
+class MigrateCases(unittest.TestCase):
+    def test_an_unknown_knowledge_status_is_kept(self):
+        fx = Fixture()
+        fx.write("index.md", doc('okf_version: "0.3"\ntitle: P\ndescription: D', body="# P\n"))
+        p = fx.write("knowledge/d.md", doc("type: Decision\nstatus: accepted"))
+        okf.migrate(fx.dir, False, "2026-12-05")
+        self.assertEqual(okf.get(p, "status"), "accepted")
+
+    def test_a_root_index_without_frontmatter_is_migrated(self):
+        fx = Fixture()
+        p = fx.write("index.md", "# My panel\n\nnotes\n")
+        changed = okf.migrate(fx.dir, False, "2026-12-05")
+        self.assertIn("index.md", [rel for rel, _ in changed])
+        self.assertEqual(okf.get(p, "okf_version"), "0.3")
+        self.assertTrue(text_of(p).endswith("# My panel\n\nnotes\n"))
+
+    def test_a_missing_root_index_is_created(self):
+        fx = Fixture()
+        fx.write("projects/p/tasks/t.md", doc("type: Task\nstatus: ready"))
+        self.assertIn("index.md", [rel for rel, _ in okf.migrate(fx.dir, True, "2026-12-05")])
+        self.assertFalse(os.path.exists(os.path.join(fx.dir, "index.md")))
+        okf.migrate(fx.dir, False, "2026-12-05")
+        self.assertEqual(okf.get(os.path.join(fx.dir, "index.md"), "okf_version"), "0.3")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

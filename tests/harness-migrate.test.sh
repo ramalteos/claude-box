@@ -89,11 +89,18 @@ assert_contains "the panel's CLAUDE.md tells agents to set x-workflow" "$(cat "$
 assert_contains "including for a block" "$(cat "$INST/CLAUDE.md")" '`x-workflow: blocked`'
 assert_contains "and keeps everything else" "$(cat "$INST/CLAUDE.md")" "My own note."
 
+assert_contains "the way back is printed" "$out" "to undo:"
+
 # --- idempotent -------------------------------------------------------------------
 snapshot="$(cd "$INST" && find . -name '*.md' -not -path './.harness/*' | sort | xargs cat)"
 out="$("$CB" harness migrate-okf "$INST" --keep-roles 2>&1)"
 assert_contains "a second run has nothing to do" "$out" "nothing to migrate"
 assert_eq "and changes no file" "$(cd "$INST" && find . -name '*.md' -not -path './.harness/*' | sort | xargs cat)" "$snapshot"
+# The backup is the only way back (a panel need not be a git repo): a run with nothing to do
+# writes none, so it can never replace the one taken before the real migration.
+backups="$(ls "$CLAUDE_BOX_STATE"/harness/*/okf-migrate-backup-*.tgz)"
+assert_eq "a run with nothing to do writes no backup" "$(printf '%s\n' "$backups" | wc -l | tr -d ' ')" "1"
+assert_contains "the backup holds the panel as it was" "$(tar xzf "$backups" -O ./projects/demo/tasks/t1.md)" "status: in-review"
 
 # --- an interrupted run finishes ----------------------------------------------------
 old_panel
@@ -112,6 +119,29 @@ out="$("$CB" harness migrate-okf "$INST" --keep-roles 2>&1)"; rc=$?
 assert_ok "with the lock held it refuses" test "$rc" -ne 0
 assert_eq "and changes nothing" "$(cat "$T/t1.md")" "$before"
 rm -rf "$CLAUDE_BOX_STATE"/harness/*/lock
+
+# --- refused while a harness driver runs, even between boxes ------------------------
+# `harness do` spends long stretches waiting on CI with no box running and no lock held.
+old_panel
+before="$(cat "$T/t1.md")"
+bash -c 'exec -a "claude-box harness do --resume" sleep 30' &
+driver=$!
+sleep 0.3
+out="$("$CB" harness migrate-okf "$INST" --keep-roles 2>&1)"; rc=$?
+kill "$driver" 2>/dev/null; wait "$driver" 2>/dev/null
+assert_ok "with a driver running it refuses" test "$rc" -ne 0
+assert_contains "and says why" "$out" "harness do"
+assert_eq "and changes nothing" "$(cat "$T/t1.md")" "$before"
+
+# --- an unmigrated panel can still be inspected ---------------------------------------
+out="$("$CB" harness status "$INST" 2>&1)"; rc=$?
+assert_eq "harness status works on an unmigrated panel" "$rc" "0"
+
+# --- a root index with no frontmatter is migrated --------------------------------------
+old_panel
+printf '# Control panel\n' > "$INST/index.md"
+"$CB" harness migrate-okf "$INST" --keep-roles >/dev/null 2>&1
+assert_eq "a root index without frontmatter declares 0.3 after migrating" "$(field "$INST/index.md" okf_version)" "0.3"
 
 # --- roles are refreshed unless --keep-roles ----------------------------------------
 old_panel

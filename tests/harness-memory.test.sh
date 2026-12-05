@@ -68,6 +68,23 @@ assert_ok "repo proposal landed in the panel, scoped to the repo" \
 assert_fails "and nothing was written into the product repo" \
   test -e "$CLAUDE_BOX_ROOT/demo-repo/.harness/memory/learnings/repo-one.md"
 
+# The accepted copy joins the panel bundle, so it is quoted where YAML needs it: unquoted, a
+# ' #' would cut the evidence at the PR number and a ': ' would make the file invalid.
+cat > "$INST/.harness/pending/repo-two.md" <<'EOF'
+---
+tier: repo
+repo: demo-repo   # required when tier is repo
+evidence: note: see PR #3085 for the fix
+---
+
+Rebase stacked branches after the bottom merges.
+EOF
+memory_accept "$INST/.harness/pending/repo-two.md" >/dev/null
+assert_contains "an accepted proposal is quoted where YAML needs it" \
+  "$(cat "$INST/memory/repos/demo-repo/repo-two.md")" 'evidence: "note: see PR #3085 for the fix"'
+assert_eq "and reads as written" "$(task_field "$INST/memory/repos/demo-repo/repo-two.md" evidence)" \
+  "note: see PR #3085 for the fix"
+
 # A repo that ships its own learnings is still read — the harness just never writes there.
 # (The fixture above already put one at .harness/memory/learnings/kafka.md.)
 mkdir -p "$CLAUDE_BOX_ROOT/demo-repo/.harness/memory"

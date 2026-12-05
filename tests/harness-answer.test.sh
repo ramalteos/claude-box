@@ -144,6 +144,19 @@ answer_write "$INST/projects/demo/tasks/blk.md" 1 'use "eu-west-1" instead'
 assert_contains "double quotes in an answer are downgraded" \
   "$(cat "$INST/projects/demo/tasks/blk.md")" "use 'eu-west-1' instead"
 
+# An apostrophe ends a single-quoted scalar unless it is doubled; written raw, it broke the item.
+printf -- '---\ntype: Task\nx-workflow: draft\nopen_questions: [ %s, %s ]\nqa: approved\n---\n' \
+  "'Q1: region?'" "'Q2: size?'" > "$INST/projects/demo/tasks/sq.md"
+answer_write "$INST/projects/demo/tasks/sq.md" 1 "it's eu-central-1"
+assert_eq "an apostrophe in an answer to a single-quoted question reads back" \
+  "$(fm_list_items "$INST/projects/demo/tasks/sq.md" open_questions | sed -n 1p)" "Q1: region? --- it's eu-central-1"
+assert_eq "and the keys after the list survive" "$(task_field "$INST/projects/demo/tasks/sq.md" qa)" "approved"
+printf -- '---\ntype: Task\nx-workflow: draft\nopen_questions:\n  - %s\nqa: approved\n---\n' \
+  "'Q1: region?'" > "$INST/projects/demo/tasks/sqb.md"
+answer_write "$INST/projects/demo/tasks/sqb.md" 1 "it's eu"
+assert_eq "the same in a block list" \
+  "$(fm_list_items "$INST/projects/demo/tasks/sqb.md" open_questions | sed -n 1p)" "Q1: region? --- it's eu"
+
 out="$(answer_write "$INST/projects/demo/tasks/blk.md" 9 "nope" 2>&1)"
 assert_contains "an out-of-range block index is refused" "$out" "no question 9"
 

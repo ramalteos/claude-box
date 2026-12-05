@@ -63,18 +63,73 @@ class Doc:
 # --- scalars -----------------------------------------------------------------------------
 
 
+def states(text: str, flow: bool = False) -> tuple[list, str | None]:
+    """Per character of `text`: "o" outside quotes, "q" inside a quoted scalar (its quotes
+    included), "c" inside a comment; and the quote still open at the end, or None. A quote opens
+    only where a scalar starts: at the start, or in a flow collection after `[`, `{`, `,` or `: `.
+    So the apostrophe in `doesn't` is text, not a quote that swallows every key after it.
+    `\\x` inside "..." and `''` inside '...' are escapes. A comment is `#` at the start or after
+    whitespace, outside quotes, to the end of the line."""
+    out = []
+    quote, start, i, n = None, True, 0, len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            out.append("q")
+            if quote == '"' and ch == "\\" and i + 1 < n:
+                out.append("q")
+                i += 2
+                continue
+            if ch == quote:
+                if quote == "'" and i + 1 < n and text[i + 1] == "'":
+                    out.append("q")
+                    i += 2
+                    continue
+                quote = None
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or text[i - 1] in " \t\n"):
+            while i < n and text[i] != "\n":
+                out.append("c")
+                i += 1
+            continue
+        out.append("o")
+        if ch in " \t\n":
+            pass
+        elif start and ch in "\"'":
+            quote, start = ch, False
+            out[-1] = "q"
+        else:
+            start = flow and (ch in "[{," or (ch == ":" and (i + 1 == n or text[i + 1] in " \t\n")))
+        i += 1
+    return out, quote
+
+
+def _scan(text: str, flow: bool = False) -> tuple[str, list, str | None]:
+    """(the text with comments removed, an "outside quotes" flag per character of it, the quote
+    still open at the end or None). See states()."""
+    marks, quote = states(text, flow)
+    clean = "".join(ch for ch, st in zip(text, marks) if st != "c")
+    return clean, [st == "o" for st in marks if st != "c"], quote
+
+
 def _strip_comment(text: str) -> str:
     """Drop a trailing ` # comment` that sits outside quotes."""
-    quote = None
-    for i, ch in enumerate(text):
-        if quote:
-            if ch == quote:
-                quote = None
-        elif ch in "\"'":
-            quote = ch
-        elif ch == "#" and (i == 0 or text[i - 1] in " \t"):
-            return text[:i].rstrip()
-    return text.rstrip()
+    return _scan(text)[0].rstrip()
+
+
+# ` #` followed by text, as in "stacked on PR #3085": YAML reads it as a comment and silently cuts
+# the value there. Panels never mean that, so the whole value is kept and reported for quoting.
+_HASH_REF = re.compile(r"[ \t]#\S")
+_BLOCK = re.compile(r"^[|>][0-9]?[+-]?[0-9]?$")
+
+
+def _comment_of(raw: str) -> str:
+    """The trailing comment of a plain scalar (kept when fix() quotes the value), or ''."""
+    text = raw.strip()
+    if text[:1] in "\"'" or _HASH_REF.search(text):
+        return ""
+    return text[len(_strip_comment(text)):].strip()
 
 
 def _unquote(text: str) -> str | None:
@@ -103,7 +158,10 @@ def _unquote(text: str) -> str | None:
 
 def _scalar(raw: str) -> tuple[str, str | None]:
     """(value, problem). Problem is None for a valid scalar of the subset."""
-    text = _strip_comment(raw.strip())
+    whole = raw.strip()
+    if whole[:1] not in "\"'" and _HASH_REF.search(whole):
+        return whole, "' #' would start a YAML comment and cut the value; quote it"
+    text = _strip_comment(whole)
     if not text:
         return "", None
     if text[0] in "\"'":
@@ -111,6 +169,8 @@ def _scalar(raw: str) -> tuple[str, str | None]:
         if value is None:
             return text, "unbalanced quotes"
         return value, None
+    if _BLOCK.match(text):
+        return text, "a block scalar here is outside the subset"
     if text.startswith(_BAD_START):
         return text, "a plain value may not start with " + repr(text[0]) + "; quote it"
     if ": " in text or text.endswith(":"):
@@ -120,23 +180,18 @@ def _scalar(raw: str) -> tuple[str, str | None]:
 
 def _split_flow(inner: str) -> list[str]:
     """Split flow-collection content on commas outside quotes and nested brackets."""
-    parts, cur, quote, depth = [], [], None, 0
-    for ch in inner:
-        if quote:
-            cur.append(ch)
-            if ch == quote:
-                quote = None
-            continue
-        if ch in "\"'":
-            quote = ch
-        elif ch in "[{":
-            depth += 1
-        elif ch in "]}":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            parts.append("".join(cur))
-            cur = []
-            continue
+    clean, mask, _ = _scan(inner, flow=True)
+    parts, cur, depth = [], [], 0
+    for ch, outside in zip(clean, mask):
+        if outside:
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                parts.append("".join(cur))
+                cur = []
+                continue
         cur.append(ch)
     parts.append("".join(cur))
     return [p.strip() for p in parts if p.strip()]
@@ -185,16 +240,12 @@ def _flow_value(text: str):
 
 
 def _balanced(text: str) -> bool:
-    quote, depth = None, 0
-    for ch in text:
-        if quote:
-            if ch == quote:
-                quote = None
-        elif ch in "\"'":
-            quote = ch
-        elif ch in "[{":
+    clean, mask, quote = _scan(text, flow=True)
+    depth = 0
+    for ch, outside in zip(clean, mask):
+        if outside and ch in "[{":
             depth += 1
-        elif ch in "]}":
+        elif outside and ch in "]}":
             depth -= 1
     return depth <= 0 and quote is None
 
@@ -244,17 +295,19 @@ def parse(text: str, path: str = "") -> Doc:
                 buf += "\n" + lines[j]
             if not _balanced(buf):
                 find(i, key, "unclosed flow collection")
-            value, problem = _flow_value(_strip_comment(buf.replace("\n", " ")))
+            value, problem = _flow_value(_scan(buf, flow=True)[0].replace("\n", " ").strip())
             if problem:
                 find(i, key, problem)
             doc.fields[key] = value
             i = j + 1
+        elif _BLOCK.match(value_text):
+            doc.fields[key], i = _block_scalar(lines, i, close, value_text)
         elif value_text:
             value, problem = _scalar(rest)
             if problem:
                 find(i, key, problem)
                 if problem.endswith("quote it"):
-                    doc.fixable[i] = (key, value, line[: line.index(":") + 1] + " ")
+                    doc.fixable[i] = (key, value, line[: line.index(":") + 1] + " ", _comment_of(rest))
             doc.fields[key] = value
             i += 1
         else:
@@ -280,7 +333,8 @@ def parse(text: str, path: str = "") -> Doc:
                     else:
                         value, problem = _scalar(item)
                         if problem and problem.endswith("quote it"):
-                            doc.fixable[j] = (key, value, nxt[: len(nxt) - len(nxt.lstrip())] + "- ")
+                            doc.fixable[j] = (key, value, nxt[: len(nxt) - len(nxt.lstrip())] + "- ",
+                                              _comment_of(item))
                     if problem:
                         find(j, key, problem)
                     items.append(value)
@@ -307,6 +361,31 @@ def parse(text: str, path: str = "") -> Doc:
             i = j
         doc.spans[key] = (start, i)
     return doc
+
+
+def _block_scalar(lines: list, i: int, close: int, indicator: str) -> tuple[str, int]:
+    """A `|` (literal) or `>` (folded) block scalar starting at line i: (value, next line)."""
+    j, body = i + 1, []
+    while j < close and (not lines[j].strip() or lines[j][:1] in " \t"):
+        body.append(lines[j])
+        j += 1
+    trailing = 0
+    while body and not body[-1].strip():
+        body.pop()
+        trailing += 1
+    digits = [c for c in indicator if c.isdigit()]
+    first = next((b for b in body if b.strip()), "")
+    indent = int(digits[0]) if digits else len(first) - len(first.lstrip())
+    rows = [b[indent:] if b[:indent].strip() == "" else b.lstrip() for b in body]
+    if indicator[0] == "|":
+        value = "\n".join(rows)
+    else:
+        value = re.sub(r"(?<!\n)\n(?!\n)", " ", "\n".join(r if r.strip() else "" for r in rows))
+    if "+" in indicator:
+        value += "\n" * (1 + trailing)
+    elif "-" not in indicator and value:
+        value += "\n"
+    return value, j
 
 
 def read(path: str) -> Doc:
@@ -352,10 +431,23 @@ def _flow_item(value) -> str:
 
 
 def _write(path: str, lines: list[str]) -> None:
-    tmp = path + ".okf-tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines))
-    os.replace(tmp, path)
+    """Atomic: a unique temp file beside the document, swapped in. Two writers never share a temp
+    name, and the document keeps its permissions."""
+    import tempfile
+    folder, name = os.path.split(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix="." + name + ".", suffix=".okf-tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines))
+        try:
+            os.chmod(tmp, os.stat(path).st_mode & 0o7777)
+        except OSError:
+            os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def set_key(path: str, key: str, value) -> None:
@@ -425,8 +517,8 @@ def fix(path: str) -> list:
     doc = parse(text, path)
     if doc.fixable:
         lines = text.split("\n")
-        for idx, (_key, raw, prefix) in doc.fixable.items():
-            lines[idx] = prefix + _quote(raw)
+        for idx, (_key, raw, prefix, comment) in doc.fixable.items():
+            lines[idx] = prefix + _quote(raw) + ("  " + comment if comment else "")
         _write(path, lines)
         doc = read(path)
     return doc.findings
@@ -465,6 +557,11 @@ def check(root: str) -> list:
         found.extend(doc.findings)
         if doc.has_frontmatter and not doc.fields.get("type"):
             found.append(Finding(path, 1, "type", "warning: frontmatter without 'type' is not a concept (OKF §3.2)"))
+        status = doc.fields.get("status")
+        if isinstance(status, str) and status and status not in LIFECYCLE:
+            line = doc.spans.get("status", (0, 0))[0] + 1
+            found.append(Finding(path, line, "status",
+                                 f"warning: {status!r} is not OKF lifecycle (draft, stable, deprecated)"))
     return found
 
 
@@ -487,12 +584,22 @@ def derive_status(doc_type: str, workflow: str) -> str:
 
 WORKFLOW_TYPES = ("Task", "Project", "Objective")
 LIFECYCLE = ("draft", "stable", "deprecated")
+BOARD = {
+    "Task": ("draft", "ready", "in-progress", "in-review", "blocked", "done", "cancelled"),
+    "Project": ("active", "paused", "done"),
+    "Objective": ("active", "met", "abandoned"),
+}
+# A knowledge document's old status values and their lifecycle. Anything else is left alone.
+KNOWLEDGE_STATUS = {"stub": "draft", "documented": "stable", "current": "stable", "superseded": "deprecated"}
 
 
 def normalise(path: str) -> tuple:
-    """Repair what fix() can, then keep the board column and lifecycle straight: a board value
-    found in `status` (an agent's old habit) moves to `x-workflow`, and `status` is derived from
-    `x-workflow`. Returns (moved board value or None, findings fix() could not repair)."""
+    """Repair what fix() can, then keep the board column and lifecycle straight. A board value
+    found in `status` is an agent's old habit and the newest word on the board, so it moves to
+    `x-workflow` even when that key exists (`draft` is ambiguous for a Task and counts only while
+    the board has no column). `status` is then derived from `x-workflow`. A value that is neither
+    lifecycle nor a board column is left as written and reported. Returns (the board value moved,
+    or None; the findings left)."""
     left = fix(path)
     doc = read(path)
     if not doc.has_frontmatter:
@@ -502,14 +609,24 @@ def normalise(path: str) -> tuple:
     if doc_type in WORKFLOW_TYPES:
         workflow = doc.fields.get("x-workflow")
         status = doc.fields.get("status")
-        if not workflow and isinstance(status, str) and status and (
-            status not in LIFECYCLE or (doc_type == "Task" and status == "draft")
-        ):
-            workflow = moved = status
-            set_key(path, "x-workflow", workflow)
+        if isinstance(status, str) and status and status not in LIFECYCLE:
+            if status in BOARD[doc_type] or not workflow:
+                moved = status
+            else:
+                line = doc.spans.get("status", (0, 0))[0] + 1
+                left = left + [Finding(path, line, "status",
+                                       f"{status!r} is neither OKF lifecycle nor a board column; set x-workflow")]
+                return None, left
+        elif status == "draft" and doc_type == "Task" and not workflow:
+            moved = status
+        if moved == workflow:
+            moved = None  # both keys already agree: only status needs deriving
+        elif moved:
+            set_key(path, "x-workflow", moved)
+            workflow = moved
         if isinstance(workflow, str) and workflow:
             want = derive_status(doc_type, workflow)
-            if status != want or moved:
+            if status != want:
                 set_key(path, "status", want)
     return moved, left
 
@@ -535,6 +652,9 @@ def stamp(path: str, actor: str, at: str = "") -> None:
 
 
 MIGRATED_BY = "process:claude-box-migrate"
+ROOT_FRONTMATTER = ('---\nokf_version: "0.3"\ntitle: Control panel\n'
+                    "description: Projects, tasks, objectives and knowledge that the claude-box harness works from.\n"
+                    "---\n")
 
 
 def _text(path: str) -> str:
@@ -557,7 +677,11 @@ def _migrate_one(path: str, at_root: bool) -> list:
             notes.append("frontmatter removed (log.md carries none)")
         return notes
     if name == "index.md":
-        if at_root:
+        if at_root and not doc.has_frontmatter and not _text(tmp).startswith("---"):
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(ROOT_FRONTMATTER + _text(path))
+            notes.append('frontmatter added, okf_version "0.3"')
+        elif at_root:
             if doc.fields.get("okf_version") != "0.3":
                 set_key(tmp, "okf_version", "0.3")
                 notes.append('okf_version "0.3"')
@@ -579,9 +703,9 @@ def _migrate_one(path: str, at_root: bool) -> list:
         moved, _ = normalise(tmp)
         if moved:
             notes.append(f"status {moved!r} -> x-workflow, status {derive_status(doc_type, moved)!r}")
-    elif doc_type and isinstance(status, str) and status and status not in LIFECYCLE:
-        set_key(tmp, "status", derive_status(doc_type, status))
-        notes.append(f"status {status!r} -> {derive_status(doc_type, status)!r}")
+    elif doc_type and isinstance(status, str) and status in KNOWLEDGE_STATUS:
+        set_key(tmp, "status", KNOWLEDGE_STATUS[status])
+        notes.append(f"status {status!r} -> {KNOWLEDGE_STATUS[status]!r}")
     doc = read(tmp)
     if doc_type and "timestamp" in doc.fields:
         if not doc.fields.get("generated"):
@@ -595,6 +719,12 @@ def migrate(root: str, dry_run: bool, date: str) -> list:
     """Convert a panel to v0.3. Returns [(relative path, [notes])] for the files that change."""
     root = os.path.abspath(root)
     changed = []
+    index = os.path.join(root, "index.md")
+    if not os.path.exists(index):
+        changed.append(("index.md", ['created, okf_version "0.3"']))
+        if not dry_run:
+            with open(index, "w", encoding="utf-8") as fh:
+                fh.write(ROOT_FRONTMATTER + "\n# Control panel\n")
     for path, at_root in _bundle_files(root):
         tmp = path + ".okf-migrate"
         try:
@@ -704,6 +834,19 @@ def main(argv: list[str]) -> int:
     if cmd == "dump" and len(argv) == 2:
         for line in dump(argv[1]):
             print(line)
+        return 0
+    if cmd == "dump" and len(argv) == 3:
+        # The harness's cache: valid while newer than the document. It carries the time BEFORE the
+        # read, so a write that lands while this runs leaves the document newer and the cache stale.
+        import tempfile
+        import time
+        before = time.time()
+        lines = dump(argv[1])
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(argv[2])), suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("".join(line + "\n" for line in lines))
+        os.utime(tmp, (before, before))
+        os.replace(tmp, argv[2])
         return 0
     if cmd == "set" and len(argv) == 4:
         set_key(argv[1], argv[2], argv[3])

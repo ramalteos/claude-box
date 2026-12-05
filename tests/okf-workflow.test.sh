@@ -40,7 +40,9 @@ rm -f "$T/w.md" "$T/../project.md"
 # --- normalise: a board value in status is moved, never overwritten ----------------
 doc "$T/t1.md" Task "status: in-review" "target_repo: demo-repo"
 doc "$T/t2.md" Task "x-workflow: done" "status: draft" "target_repo: demo-repo"
+doc "$T/t5.md" Task "x-workflow: in-progress" "status: blocked" "target_repo: demo-repo"
 out="$(board_normalise projects 2>&1)"
+assert_eq "a board value in status wins over an older x-workflow" "$(task_status "$T/t5.md")" "blocked"
 assert_eq "a board value left in status moves to x-workflow" "$(task_status "$T/t1.md")" "in-review"
 assert_eq "and status becomes its lifecycle" "$(task_field "$T/t1.md" status)" "draft"
 assert_eq "a drifted lifecycle is derived again" "$(task_field "$T/t2.md" status)" "stable"
@@ -75,11 +77,12 @@ while IFS='|' read -r glob doc op value; do
   case "$op" in
     __append) printf '%s\n' "$value" >> "$doc" ;;
     __copy)   cp "$value" "$doc" ;;
+    __set)    python3 "$OKF_PY" set "$doc" "${value%%=*}" "${value#*=}" ;;
   esac
 done < "$SANDBOX/hook-writes"
 HOOK
 chmod +x "$SANDBOX/hook.sh"
-export CLAUDE_BOX_FAKE_HOOK="$SANDBOX/hook.sh" SANDBOX
+export CLAUDE_BOX_FAKE_HOOK="$SANDBOX/hook.sh" SANDBOX OKF_PY
 doc "$T/p1.md" Task "x-workflow: ready" "target_repo: demo-repo"
 printf '%s\n' "*-software-engineer-p1|$T/p1.md|__append|a line the box wrote" > "$SANDBOX/hook-writes"
 run_role_sync software-engineer projects/demo/tasks/p1.md demo-repo "do it" >/dev/null 2>&1
@@ -97,5 +100,23 @@ mkdir -p "$INSTANCE_STATE"; printf 'octo\n' > "$INSTANCE_STATE/gh-login"
 answer_write "$T/q1.md" 1 "eu-central-1" >/dev/null 2>&1
 assert_contains "an answer you write is yours" "$(task_field "$T/q1.md" generated)" "by: \"human:octo\""
 rm -f "$T"/p*.md "$T"/n1.md "$T"/q1.md
+# --- a box that still writes the board column into status is heard -------------------
+# lead-dev reports a block the old way and exits 0 with no PR. Read as in-progress, the host
+# would return the task to ready and dispatch it again, round after round.
+doc "$T/b1.md" Task "x-workflow: ready" "target_repo: demo-repo"
+printf '%s\n' "*-software-engineer-b1|$T/b1.md|__set|status=blocked" > "$SANDBOX/hook-writes"
+run_role_sync software-engineer projects/demo/tasks/b1.md demo-repo "do it" >/dev/null 2>&1
+assert_eq "a block written into status after a run stands" "$(task_status "$T/b1.md")" "blocked"
+assert_eq "and status is lifecycle again" "$(task_field "$T/b1.md" status)" "draft"
+
+# In a tick the same move goes through the promotion guard: ready written by a box is reverted.
+doc "$T/r1.md" Task "x-workflow: draft" "target_repo: demo-repo"
+printf '%s\n' "*-pm*|$T/r1.md|__set|status=ready" > "$SANDBOX/hook-writes"
+"$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a promotion written into status by a box is reverted" "$(task_status "$T/r1.md")" "draft"
+assert_eq "its status is lifecycle, not the board value" "$(task_field "$T/r1.md" status)" "draft"
+assert_contains "and recorded" "$(cat "$INSTANCE_STATE"/ticks/*/violations.tsv 2>/dev/null)" "r1.md"
+rm -f "$T"/b1.md "$T"/r1.md
+
 
 summary

@@ -161,7 +161,7 @@ proposal in `.harness/pending/<slug>.md`:
 ---
 tier: global | repo
 repo: <repo-name>          # required when tier is repo
-evidence: <task path, PR link or file:line>
+evidence: "<task path, PR link or file:line>"
 ---
 
 One or two sentences, phrased as an instruction to a future agent.
