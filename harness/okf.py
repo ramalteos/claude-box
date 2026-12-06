@@ -662,7 +662,34 @@ def _text(path: str) -> str:
         return fh.read()
 
 
-def _migrate_one(path: str, at_root: bool) -> list:
+def _lift_metadata(path: str) -> bool:
+    """An older knowledge document keeps its type, repo and timestamp under `metadata:`. OKF reads
+    `type` at the top, so the block's keys move up in its place, `timestamp` becoming `generated`.
+    A key the document already has at the top stays under `metadata`. Returns True on a change."""
+    text = _text(path)
+    doc = parse(text, path)
+    meta = doc.fields.get("metadata")
+    if doc.fields.get("type") or not isinstance(meta, dict) or not meta.get("type"):
+        return False
+    lifted, kept = [], {}
+    for key, value in meta.items():
+        if key == "timestamp" and "generated" not in doc.fields:
+            lifted.append("generated: " + _serialize({"by": MIGRATED_BY, "at": str(value)}))
+        elif key in doc.fields:
+            kept[key] = value
+        else:
+            lifted.append(f"{key}: {_serialize(value)}")
+    if kept:
+        lifted.append("metadata:")
+        lifted.extend(f"  {k}: {_serialize(v)}" for k, v in kept.items())
+    lines = text.split("\n")
+    start, end = doc.spans["metadata"]
+    lines[start:end] = lifted
+    _write(path, lines)
+    return True
+
+
+def _migrate_one(path: str, at_root: bool, root: str = "") -> list:
     """Convert one file to v0.3 on a temp copy; returns notes (empty when nothing changes) and
     leaves the converted text in `path + .okf-migrate`."""
     name = os.path.basename(path)
@@ -696,6 +723,16 @@ def _migrate_one(path: str, at_root: bool) -> list:
     fix(tmp)
     if _text(tmp) != before:
         notes.append("values quoted to parse as YAML")
+    if _lift_metadata(tmp):
+        notes.append("metadata lifted: type at the top, timestamp -> generated")
+    # A memory note (an accepted learning) has no type of its own; OKF counts it as a concept once
+    # it says what it is. The type goes first, where a reader looks for it.
+    rel = os.path.relpath(path, root) if root else ""
+    if rel.split(os.sep)[0] == "memory" and not read(tmp).fields.get("type"):
+        lines = _text(tmp).split("\n")
+        lines.insert(1, "type: Learning")
+        _write(tmp, lines)
+        notes.append("type: Learning")
     doc = read(tmp)
     doc_type = str(doc.fields.get("type") or "")
     status = doc.fields.get("status")
@@ -728,7 +765,7 @@ def migrate(root: str, dry_run: bool, date: str) -> list:
     for path, at_root in _bundle_files(root):
         tmp = path + ".okf-migrate"
         try:
-            notes = _migrate_one(path, at_root)
+            notes = _migrate_one(path, at_root, root)
             if _text(path) != _text(tmp):
                 changed.append((os.path.relpath(path, root), notes or ["reformatted"]))
                 if not dry_run:

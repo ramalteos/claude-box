@@ -313,5 +313,6 @@ no token is forwarded and none is stored in the panel.
 | Repo-scoped | `<panel>/memory/repos/<repo>/` | you accepting a proposal |
 
 Role boxes propose into `.harness/pending/`; `claude-box harness memory` is where a
-proposal becomes memory. The knowledge base is the exception — the cataloguer writes
+proposal becomes memory. The host gives an accepted note `type: Learning` and quotes what YAML
+would misread, so a memory note is an OKF concept like every other panel document. The knowledge base is the exception — the cataloguer writes
 it directly, because an index that lags behind merged work is worse than no index.

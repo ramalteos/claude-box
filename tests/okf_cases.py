@@ -313,6 +313,27 @@ class MigrateCases(unittest.TestCase):
         self.assertEqual(okf.get(p, "okf_version"), "0.3")
         self.assertTrue(text_of(p).endswith("# My panel\n\nnotes\n"))
 
+    def test_an_old_shape_knowledge_doc_is_lifted(self):
+        fx = Fixture()
+        fx.write("index.md", doc('okf_version: "0.3"\ntitle: P\ndescription: D', body="# P\n"))
+        p = fx.write("knowledge/findings/f.md", doc(
+            "name: f\ndescription: d\nmetadata:\n  type: Finding\n  repo: r\n  timestamp: 2026-08-21T12:00:00Z"))
+        okf.migrate(fx.dir, False, "2026-12-05")
+        d = okf.read(p)
+        self.assertEqual((d.fields.get("type"), d.fields.get("repo"), d.fields.get("name"), d.fields.get("description")),
+                         ("Finding", "r", "f", "d"))
+        self.assertEqual(d.fields.get("generated"), {"by": okf.MIGRATED_BY, "at": "2026-08-21T12:00:00Z"})
+        self.assertNotIn("metadata", d.fields)
+        self.assertEqual([f for f in okf.check(fx.dir) if f.path == p], [])
+
+    def test_a_memory_note_gets_a_type(self):
+        fx = Fixture()
+        fx.write("index.md", doc('okf_version: "0.3"\ntitle: P\ndescription: D', body="# P\n"))
+        p = fx.write("memory/repos/r/m.md", doc("tier: repo\nrepo: r\nevidence: x", body="Rule.\n"))
+        okf.migrate(fx.dir, False, "2026-12-05")
+        self.assertTrue(text_of(p).startswith("---\ntype: Learning\ntier: repo\nrepo: r\nevidence: x\n---\n"))
+        self.assertEqual(okf.migrate(fx.dir, True, "2026-12-05"), [])
+
     def test_a_missing_root_index_is_created(self):
         fx = Fixture()
         fx.write("projects/p/tasks/t.md", doc("type: Task\nstatus: ready"))

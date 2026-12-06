@@ -1748,6 +1748,7 @@ memory_accept() {
   # Accepted memory joins the panel bundle: quote what YAML would misread (a ': ', or a ' #' that
   # would cut the evidence at a PR number). What cannot be repaired is said, not hidden.
   python3 "$OKF_PY" fix "$dst" 2>&1 | sed 's/^/  /' || true
+  [ -n "$(task_field "$dst" type)" ] || python3 "$OKF_PY" set "$dst" type Learning
   rm -f "$file"
   echo "accepted -> $dst"
   [ "$tier" = repo ] && echo "  (scoped to $repo; commit it in this panel to share it with your team)"

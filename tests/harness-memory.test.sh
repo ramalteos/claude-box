@@ -84,6 +84,7 @@ assert_contains "an accepted proposal is quoted where YAML needs it" \
   "$(cat "$INST/memory/repos/demo-repo/repo-two.md")" 'evidence: "note: see PR #3085 for the fix"'
 assert_eq "and reads as written" "$(task_field "$INST/memory/repos/demo-repo/repo-two.md" evidence)" \
   "note: see PR #3085 for the fix"
+assert_eq "an accepted proposal is an OKF Learning" "$(task_field "$INST/memory/repos/demo-repo/repo-two.md" type)" "Learning"
 
 # A repo that ships its own learnings is still read — the harness just never writes there.
 # (The fixture above already put one at .harness/memory/learnings/kafka.md.)

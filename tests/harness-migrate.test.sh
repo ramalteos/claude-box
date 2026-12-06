@@ -74,8 +74,11 @@ assert_eq "and the project is stable" "$(field "$INST/projects/demo/project.md" 
 assert_eq "an abandoned objective is deprecated" "$(field "$INST/objectives/o.md" status)" "deprecated"
 assert_eq "a stub service is draft" "$(field "$INST/knowledge/services/policy.md" status)" "draft"
 assert_eq "a superseded finding is deprecated" "$(field "$INST/knowledge/findings/old.md" status)" "deprecated"
-assert_eq "an old-shape knowledge document is unchanged" "$(cat "$INST/knowledge/findings/legacy.md")" \
-  "$(printf -- '---\nname: legacy\nmetadata:\n  type: finding\n  repo: r\n---\nlegacy body')"
+assert_eq "an old-shape knowledge document gets its type from metadata" "$(field "$INST/knowledge/findings/legacy.md" type)" "finding"
+assert_eq "and its repo" "$(field "$INST/knowledge/findings/legacy.md" repo)" "r"
+assert_fails "and loses the metadata block" grep -q '^metadata:' "$INST/knowledge/findings/legacy.md"
+assert_contains "and keeps its body" "$(cat "$INST/knowledge/findings/legacy.md")" "legacy body"
+assert_eq "a memory note is a Learning" "$(field "$INST/memory/repos/demo-repo/m.md" type)" "Learning"
 assert_contains "the memory value is quoted" "$(cat "$INST/memory/repos/demo-repo/m.md")" 'description: "a: b"'
 assert_eq "and still reads as written" "$(field "$INST/memory/repos/demo-repo/m.md" description)" "a: b"
 assert_eq "the root index declares 0.3" "$(field "$INST/index.md" okf_version)" "0.3"
