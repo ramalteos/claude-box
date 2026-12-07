@@ -67,6 +67,24 @@ case "$argv" in *"worktree add"*) fail "an existing worktree is not re-added" ;;
 assert_contains "base is the ORIGINAL base, not the new HEAD" "$out" "base=$BASE"
 assert_contains "second box runs in the same tree" "$argv" "-w"$'\n'"$CONTAINER_WS/.claude-box-runs/t1"
 
+# --- --base: the worktree starts from a named ref, not HEAD -------------------
+git -C "$REPO" checkout -q -b dep
+git -C "$REPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m dep
+DEP="$(git -C "$REPO" rev-parse HEAD)"
+git -C "$REPO" checkout -q -
+: > "$ARGV"
+out="$(cmd_headless "$REPO" --name b7 --prompt-file "$P" --worktree t7 --base dep 2>&1)"
+argv="$(cat "$ARGV")"
+assert_contains "worktree is cut from --base" "$argv" \
+  "worktree add -b 'claude-box/t7' '$CONTAINER_WS/.claude-box-runs/t7' '$DEP'"
+assert_contains "base is the --base commit" "$out" "base=$DEP"
+out="$(cmd_headless "$REPO" --name b8 --prompt-file "$P" --worktree t8 --base nosuch 2>&1)"
+assert_contains "an unknown --base is refused" "$out" "no such base ref"
+out="$(cmd_headless "$REPO" --name b8 --prompt-file "$P" --base dep 2>&1)"
+assert_contains "--base needs --worktree" "$out" "--base needs --worktree"
+out="$(cmd_headless "$REPO" --name b8 --prompt-file "$P" --worktree t8 --base '-x' 2>&1)"
+assert_contains "a --base with odd characters is refused" "$out" "base must match"
+
 # --- a caller-named branch ----------------------------------------------------
 
 : > "$ARGV"

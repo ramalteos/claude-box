@@ -8,7 +8,7 @@
 #   ./claude-box [<dir>] <args>             Pass args to claude (--resume, --model …)
 #   ./claude-box [<dir>] shell              Drop into a bash shell inside the sandbox
 #   ./claude-box run -n N [<dir>] <prompt>  Fan out N headless boxes over N worktrees
-#   ./claude-box headless [<dir>] --name <box> --prompt-file <f> [--worktree <id> [--branch <b>]]
+#   ./claude-box headless [<dir>] --name <box> --prompt-file <f> [--worktree <id> [--branch <b>] [--base <ref>]]
 #                                           One headless box, foreground (orchestrator seam)
 #   ./abox <anything>                       Same runner, engine pinned to Apple `container`
 #   ./claude-box ps                         List running boxes
@@ -816,12 +816,13 @@ cmd_run() {
 # orchestrator owns control flow; this owns everything the engine needs to know,
 # so the orchestrator never sees a container path or an engine flag.
 cmd_headless() {
-  local dir="" name="" wt="" branch="" prompt_file="" sys_file="" model="" effort="" remove=0 yes_dir=0
+  local dir="" name="" wt="" branch="" base_ref="" prompt_file="" sys_file="" model="" effort="" remove=0 yes_dir=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --name)               name="${2:-}"; shift 2 ;;
       --worktree)           wt="${2:-}"; shift 2 ;;
       --branch)             branch="${2:-}"; shift 2 ;;
+      --base)               base_ref="${2:-}"; shift 2 ;;
       --prompt-file)        prompt_file="${2:-}"; shift 2 ;;
       --system-prompt-file) sys_file="${2:-}"; shift 2 ;;
       --model)              model="${2:-}"; shift 2 ;;
@@ -832,11 +833,13 @@ cmd_headless() {
          else die "unexpected argument: $1"; fi ;;
     esac
   done
-  local usage="usage: claude-box headless [<dir>] --name <box> --prompt-file <file> [--worktree <id> [--branch <name>]] [--system-prompt-file <file>] [--model <m>] [--effort <e>]  |  [<dir>] --worktree <id> --remove"
+  local usage="usage: claude-box headless [<dir>] --name <box> --prompt-file <file> [--worktree <id> [--branch <name>] [--base <ref>]] [--system-prompt-file <file>] [--model <m>] [--effort <e>]  |  [<dir>] --worktree <id> --remove"
   case "$wt"   in *[!A-Za-z0-9._-]*) die "worktree id must match [A-Za-z0-9._-]: '$wt'" ;; esac
   case "$name" in *[!A-Za-z0-9._-]*) die "box name must match [A-Za-z0-9._-]: '$name'" ;; esac
   case "$branch" in *..*|-*|/*|*[!A-Za-z0-9._/-]*) die "branch must match [A-Za-z0-9._/-], no leading - or /, no ..: '$branch'" ;; esac
   [ -n "$branch" ] && [ -z "$wt" ] && die "--branch needs --worktree"
+  case "$base_ref" in *..*|-*|*[!A-Za-z0-9._/-]*) die "base must match [A-Za-z0-9._/-], no leading - or ..: '$base_ref'" ;; esac
+  [ -n "$base_ref" ] && [ -z "$wt" ] && die "--base needs --worktree"
 
   resolve_target "$dir"
   local repo_ct wt_host="" wt_ct="" meta=""
@@ -888,7 +891,8 @@ cmd_headless() {
     else
       [ -n "$branch" ] || branch="claude-box/$wt"
       exclude_run_dirs
-      base="$(git -C "$TARGET" rev-parse HEAD)"
+      base="$(git -C "$TARGET" rev-parse --verify -q "${base_ref:-HEAD}^{commit}")" \
+        || die "no such base ref: $base_ref"
       WORKDIR="$repo_ct"
       box_exec "set -e; mkdir -p '$(dirname "$wt_ct")'; git -C '$repo_ct' worktree add -b '$branch' '$wt_ct' '$base' >&2" \
         || die "worktree creation failed"

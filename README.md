@@ -44,7 +44,7 @@ claude-box <dir>                              # run claude on <dir>
 claude-box [<dir>] <args>                     # pass args to claude (--resume, --model …)
 claude-box [<dir>] shell                      # bash inside the sandbox
 
-claude-box headless [<dir>] --name <box> --prompt-file <f> [--worktree <id> [--branch <b>]]
+claude-box headless [<dir>] --name <box> --prompt-file <f> [--worktree <id> [--branch <b>] [--base <ref>]]
                     [--system-prompt-file <f>] [--model <m>] [--effort <e>]
 claude-box headless [<dir>] --worktree <id> --remove
 
@@ -169,6 +169,8 @@ claude-box headless <repo> --worktree t1 --remove      # drop the tree, keep the
 - `--worktree <id>` creates `<mount>/.claude-box-runs/<id>` on branch `claude-box/<id>`
   (or `--branch <name>`; fixed by the first call) inside the box on the first call and
   reuses it after, like `run`.
+- `--base <ref>` cuts a new worktree from that ref (branch, tag or sha) instead of HEAD; `base=`
+  reports its commit. Like `--branch`, it is ignored once the worktree exists.
 - Before the claude stream the command prints `worktree=`, `branch=`, `base=` and `box=`
   lines. `base=` stays the original branch point even after the repo's HEAD moves.
 - Prompts come from files read on the host, so there is nothing to quote. The box runs
