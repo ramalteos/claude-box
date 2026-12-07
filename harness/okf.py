@@ -430,6 +430,11 @@ def _flow_item(value) -> str:
     return value
 
 
+def render_frontmatter(fields: dict) -> str:
+    """A frontmatter block for a new document: one `key: value` line per item, in dict order."""
+    return "---\n" + "".join(f"{k}: {_serialize(v)}".rstrip() + "\n" for k, v in fields.items()) + "---\n"
+
+
 def _write(path: str, lines: list[str]) -> None:
     """Atomic: a unique temp file beside the document, swapped in. Two writers never share a temp
     name, and the document keeps its permissions."""

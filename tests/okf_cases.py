@@ -135,6 +135,22 @@ class WriteCases(unittest.TestCase):
         self.assertEqual(okf.read(p).findings, [])
 
 
+class RenderFrontmatterCases(unittest.TestCase):
+    def test_render_frontmatter_round_trips(self):
+        fields = {
+            "type": "Task",
+            "title": 'He said "go": now #3085\nnext',
+            "number": "3085",
+            "empty": [],
+            "items": ["a: b", 'q"uote', "plain"],
+            "generated": {"by": "process:claude-graph", "at": "2026-12-05T10:00:00Z"},
+        }
+        text = okf.render_frontmatter(fields)
+        self.assertTrue(text.startswith("---\ntype: Task\n"))
+        self.assertTrue(text.endswith("---\n"))
+        self.assertEqual(okf.parse(text + "body\n").fields, fields)
+
+
 class LogCases(unittest.TestCase):
     def test_log_entry_lands_under_todays_heading_newest_first(self):
         fx = Fixture()
