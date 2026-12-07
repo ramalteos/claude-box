@@ -3877,6 +3877,8 @@ fm_list_items() {  # <doc> <key> — one item per line; a scalar value prints as
 }
 
 fm_list_count() { fm_list_items "$1" "$2" | grep -c . || true; }
+# Whether any open question carries your answer (" --- <answer>") the PM has not folded in yet.
+has_answers() { fm_list_items "$1" open_questions | grep -q ' --- '; }
 # Open questions nobody has answered yet: an answer is appended as " --- <answer>".
 unanswered_count() { fm_list_items "$1" open_questions | grep -v -c -e ' --- ' -e '^$' || true; }
 
@@ -4036,7 +4038,9 @@ cmd_harness_do() {
           # what made --resume a no-op on a panel containing blocked tasks.
           # (No backticks in comments inside a command substitution, either — bash's parser
           # treats them as a nested substitution and swallows the rest of the file.)
-          (blocked) if [ "$retry" = 1 ] || blocked_retryable "$INSTANCE/$f"; then printf '%s\n' "$f"; fi ;;
+          # A task blocked on your question comes back once you answer it: the fold below takes
+          # the answer in and unblocks it. Skipping it left every answer you gave unread.
+          (blocked) if [ "$retry" = 1 ] || blocked_retryable "$INSTANCE/$f" || has_answers "$INSTANCE/$f"; then printf '%s\n' "$f"; fi ;;
         esac
       done)"
     fi
@@ -4054,7 +4058,23 @@ cmd_harness_do() {
     if answers_pending "$created"; then
       echo
       echo "── folding in your answers ──────────────────────────────"
+      local answered; answered="$(printf '%s\n' "$created" | while IFS= read -r t; do
+        if [ -n "$t" ] && has_answers "$INSTANCE/$t"; then printf '%s\n' "$t"; fi
+      done)"
       fold_answers "$created" || true
+      # A task that was blocked waiting on you, with every question now folded in, works again:
+      # back to review when its pull request is open, otherwise ready to build. A fold that
+      # leaves a question open keeps it blocked.
+      while IFS= read -r t; do
+        [ -n "$t" ] || continue
+        [ "$(task_status "$INSTANCE/$t")" = blocked ] || continue
+        [ "$(unanswered_count "$INSTANCE/$t")" -eq 0 ] || continue
+        if [ "$(fm_list_count "$INSTANCE/$t" pr)" -gt 0 ]; then set_workflow "$INSTANCE/$t" in-review
+        else set_workflow "$INSTANCE/$t" ready; fi
+        set_task_field "$INSTANCE/$t" blocked_reason '""'
+        task_append_note "$INSTANCE/$t" "- host $(date -u +%Y-%m-%d): your answers are folded in — unblocked"
+        echo "  unblocked $t: your answers are folded in ($(task_status "$INSTANCE/$t"))"
+      done <<< "$answered"
       # Cancelled and still-blocked tasks drop out of the run here.
       created="$(printf '%s\n' "$created" | while IFS= read -r t; do
         case "$(task_status "$INSTANCE/$t")" in

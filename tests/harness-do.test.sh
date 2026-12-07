@@ -53,6 +53,10 @@ qa: $3
 EOF
 }
 case "$name" in
+  *-pm-fold*)     # plays the project-manager folding answers in: the answered entries go away
+                  for f in "$TASK_DIR"/*.md; do
+                    grep -q ' --- ' "$f" && python3 "$OKF" set "$f" open_questions '[ ]'
+                  done ;;
   *-pm-new*)      write draft "" "" ;;
   *lead-dev*)     if [ -f "$SANDBOX/second-round" ]; then write in-review '"https://github.com/o/demo-repo/pull/7"' ""
                   else write in-review '"https://github.com/o/demo-repo/pull/7"' ""; fi ;;
@@ -69,7 +73,7 @@ case "$name" in
 esac
 HOOKEOF
 chmod +x "$SANDBOX/hook.sh"
-export CLAUDE_BOX_FAKE_HOOK="$SANDBOX/hook.sh" TASK_DIR SANDBOX OPEN_Q=""
+export CLAUDE_BOX_FAKE_HOOK="$SANDBOX/hook.sh" TASK_DIR SANDBOX OPEN_Q="" OKF="$REPO_DIR/harness/okf.py"
 
 # --- gated: stops at promotion, and says what to do ---------------------------
 out="$("$CB" harness do "$INST" "make it work" --repo demo-repo 2>&1)"; code=$?
@@ -156,6 +160,31 @@ assert_contains "and to cancel work the human declined" \
   "$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")" "Do not implement work the human declined"
 assert_contains "and never to promote" \
   "$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")" "Do NOT set any task to ready"
+
+# --- a task blocked on your question moves again once you answer it -------------
+# t2, t4 and t5 sat blocked with every question answered: resume skipped blocked tasks whose
+# reason a role gave, so the fold never ran, and a folded task stayed blocked anyway.
+rm -f "$TASK_DIR"/*.md
+export CLAUDE_BOX_FAKE_STATE="$SANDBOX/fake-unblock"; mkdir -p "$CLAUDE_BOX_FAKE_STATE"
+cat > "$TASK_DIR/t8.md" <<'EOF'
+---
+type: Task
+x-workflow: blocked
+assignee: lead-dev
+target_repo: demo-repo
+acceptance_criteria: [ "it works" ]
+open_questions: [ "Q1 (qa): accept criterion 6 as reworded? --- accept" ]
+pr: [ "https://github.com/o/demo-repo/pull/8" ]
+blocked_reason: "Q1: the human must accept or reword criterion 6"
+---
+EOF
+out="$("$CB" harness do "$INST" --resume 2>&1)"
+assert_contains "a blocked task with your answers is folded in" "$out" "folding in your answers"
+assert_eq "and moves again: back in review, since its PR is open" \
+  "$(python3 "$REPO_DIR/harness/okf.py" get "$TASK_DIR/t8.md" x-workflow)" "in-review"
+assert_eq "its block is cleared" "$(python3 "$REPO_DIR/harness/okf.py" get "$TASK_DIR/t8.md" blocked_reason)" ""
+assert_contains "and the run says so" "$out" "unblocked"
+rm -f "$TASK_DIR"/t8.md
 
 # --- the host creates the worktree, in the right place -------------------------
 # A role that made its own worktree put it at <repo>/_wt/... — inside the monorepo — which
