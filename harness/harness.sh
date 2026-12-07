@@ -567,6 +567,16 @@ path_hash() {
     printf '%s' "$1" | cksum | tr -d ' ' | cut -c1-8
   fi
 }
+# A task's box: claude-box-h-<panel>-<project>-<role>-<task>. Task ids repeat across projects, and
+# without the project two t4s ran as lead-dev-t4 and lead-dev-t4-2, shared one log name, and the
+# dashboard took either for both. The project goes before the role so <role>-<task> still ends it.
+task_box_name() {  # <role> <task path, relative to the panel>
+  local task="${2#"$INSTANCE"/}" project=""
+  case "$task" in (projects/*/tasks/*) project="${task#projects/}"; project="${project%%/*}" ;; esac
+  printf 'claude-box-h-%s-%s%s-%s\n' "$INSTANCE_SLUG" "${project:+$(slug "$project")-}" \
+    "$(slug "$1")" "$(slug "$(basename "${task%.md}")")"
+}
+
 task_key() {
   local id; id="$(slug "$(basename "${1%.md}")")"
   [ -n "$id" ] || id=task
@@ -670,8 +680,8 @@ cmd_role() {
   fi
 
   resolve_target "$INSTANCE"
-  name="claude-box-h-$INSTANCE_SLUG-$(slug "$role")"
-  [ -n "$task" ] && name="$name-$(slug "$(basename "${task%.md}")")"
+  if [ -n "$task" ]; then name="$(task_box_name "$role" "$task")"
+  else name="claude-box-h-$INSTANCE_SLUG-$(slug "$role")"; fi
   name="$(unique_name "$name")"
   log="$STATE_HOME/logs/$name.log"
 
@@ -3712,7 +3722,7 @@ run_role_sync() {
   model="$(role_model "$role")"
   effort="$(role_effort "$role" "$model")"
   sys="$(role_system_prompt "$role" "$repo")"
-  name="$(unique_name "claude-box-h-$INSTANCE_SLUG-$(slug "$role")-$(slug "$(basename "${task%.md}")")")"
+  name="$(unique_name "$(task_box_name "$role" "$task")")"
   log="$STATE_HOME/logs/$name.log"
   mkdir -p "$INSTANCE_STATE/exits" "$INSTANCE_STATE/inflight"
   rm -f "$INSTANCE_STATE/exits/$name"

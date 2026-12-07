@@ -92,10 +92,10 @@ assert_ok "dry run leaves the intent in place" test -f "$INST/.harness/intents/g
 
 CLAUDE_BOX_ROLE_TIMEOUT=30 "$CB" harness tick "$INST" >/dev/null 2>&1
 assert_ok "the tick's dispatch reaches the engine" \
-  wait_for_text "$CLAUDE_BOX_FAKE_STATE/argv.log" "claude-box-h-$SLUG-qa-reviewer-t3"
+  wait_for_text "$CLAUDE_BOX_FAKE_STATE/argv.log" "claude-box-h-$SLUG-demo-qa-reviewer-t3"
 argv="$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")"
 assert_contains "the tick runs a PM box"          "$argv" "claude-box-h-$SLUG-pm"
-assert_contains "the tick dispatches the valid intent" "$argv" "claude-box-h-$SLUG-qa-reviewer-t3"
+assert_contains "the tick dispatches the valid intent" "$argv" "claude-box-h-$SLUG-demo-qa-reviewer-t3"
 assert_fails "a dispatched intent is consumed"    test -f "$INST/.harness/intents/good.json"
 assert_ok "a rejected intent is kept with its reason" test -f "$INST/.harness/intents/rejected/bad.json"
 assert_contains "the rejection says why" "$(cat "$INST/.harness/intents/rejected/bad.json")" "not in instance.config.json"

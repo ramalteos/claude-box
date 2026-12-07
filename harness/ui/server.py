@@ -14,6 +14,7 @@ Environment (set by `claude-box harness ui`):
   CB_PORT           port to bind
 """
 
+import hashlib
 import json
 import os
 import traceback
@@ -228,11 +229,16 @@ def box_info(name: str) -> dict:
                  "software-engineer", "devops-engineer", "auditor", "oncall-guide"),
                 key=len, reverse=True,
             )
+            # <project>-<role>-<task> now, <role>-<task> before: the role is the last one named,
+            # so a project called after a role does not pass for one.
+            best = None
             for known in known_roles:
-                if rest.startswith(known):
-                    role = known
-                    task = rest[len(known):].lstrip("-")
-                    break
+                at = ("-" + rest).rfind("-%s-" % known)
+                if at >= 0 and (best is None or at > best[0]):
+                    best = (at, known)
+            if best:
+                role = best[1]
+                task = ("-" + rest)[best[0] + len(best[1]) + 2:]
             else:
                 role = rest
     log = STATE / "logs" / f"{name}.log"
@@ -939,6 +945,27 @@ def tasks() -> list:
     return out
 
 
+def _slug(text: str) -> str:
+    """harness.sh's slug(): every other byte a dash, dashes trimmed, then 24 characters."""
+    return re.sub(rb"[^A-Za-z0-9._-]", b"-", text.encode()).decode().strip("-")[:24]
+
+
+def task_key(path: str) -> str:
+    """harness.sh's task_key(): the name of a task's inflight marker."""
+    stem = _slug(re.sub(r"\.md$", "", path.rsplit("/", 1)[-1])) or "task"
+    return "%s-%s" % (stem, hashlib.sha1(path.encode()).hexdigest()[:8])
+
+
+def inflight_boxes() -> dict:
+    """task key -> the box the host dispatched on it, from every dispatch path."""
+    out = {}
+    folder = HARNESS_STATE / "inflight"
+    if folder.is_dir():
+        for marker in folder.iterdir():
+            out[marker.name] = read_text(marker, 400).strip()
+    return out
+
+
 def annotate_next_action(task_list: list) -> None:
     """What has to happen next, and whether anything is actually happening.
 
@@ -947,14 +974,13 @@ def annotate_next_action(task_list: list) -> None:
     with changes requested, the run moved on, and the task sits there. Say which it is.
     """
     limits = review_limits()
-    working = set()
-    for name in running_boxes():
-        info = box_info(name)
-        if info.get("task"):
-            working.add(info["task"])
+    # Which task a box works on is what the host recorded when it launched it, never a guess from
+    # the name: task ids repeat across projects, and every t4 read "working" while one t4 ran.
+    running, inflight = set(running_boxes()), inflight_boxes()
 
     for task in task_list:
-        task["working"] = task["id"] in working or Path(task["path"]).stem in working
+        recorded = {task.get("box") or "", inflight.get(task_key(task["path"]), "")}
+        task["working"] = bool(recorded & running)
         task["stalled"] = False
         task["next_action"] = ""
         task["next_command"] = ""

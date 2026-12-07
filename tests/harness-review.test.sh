@@ -557,6 +557,8 @@ writes "*-qa-reviewer-t1|$DOC|qa|changes-requested" "*-software-engineer-t1|-|__
 "$CB" harness do "$INST" --task "$TASK" --max-rounds 3 >/dev/null 2>&1
 assert_eq "a PR merged during the run ends the task done" "$(task_status "$DOC")" "done"
 assert_eq "with no second review" "$(grep -c -e '-qa-reviewer-t1$' "$ARGV")" "1"
+assert_ok "a task's box carries its project, since task ids repeat across projects" \
+  grep -q -e "^claude-box-h-[^/]*-demo-qa-reviewer-t1$" "$ARGV"
 
 # --- harness tick ---------------------------------------------------------------
 reset; task t1 in-review approved

@@ -443,4 +443,32 @@ assert_contains "finished PRs have their own tab" "$html" 'data-tab="merged">Mer
 assert_contains "which lists them" "$html" 'setHTML("merged", finished.length ? prTable(finished)'
 assert_contains "and counts only the open ones on the tab" "$html" 'n("prscount", open.length)'
 
+# Task ids repeat across projects. Two t4s ran as lead-dev-t4 and lead-dev-t4-2, and the page
+# guessed the task from the name: both t4s read "working", and the -2 box belonged to nothing.
+# The host's own records say which task a box is on: inflight/<task key> for every dispatch,
+# and the task's box field for a box harness do runs.
+working="$(python3 - "$REPO_DIR/harness/ui" <<'PY2'
+import hashlib, pathlib, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import server
+inst = pathlib.Path(tempfile.mkdtemp())
+server.INSTANCE, server.HARNESS_STATE, server.SLUG = inst, inst / "state", "x"
+(inst / "state" / "inflight").mkdir(parents=True)
+def key(path):  # task_key in harness.sh: slug of the stem, then 8 hex of sha1(path)
+    return "t4-" + hashlib.sha1(path.encode()).hexdigest()[:8]
+(inst / "state" / "inflight" / key("projects/p1/tasks/t4.md")).write_text("claude-box-h-x-lead-dev-t4-2\n")
+(inst / "state" / "inflight" / key("projects/p2/tasks/t4.md")).write_text("claude-box-h-x-p2-lead-dev-t4\n")
+server.running_boxes = lambda: ["claude-box-h-x-lead-dev-t4-2", "claude-box-h-x-p3-qa-reviewer-t4"]
+tasks = [{"path": "projects/%s/tasks/t4.md" % p, "id": "t4", "status": "in-review", "unanswered": [],
+          "box": box} for p, box in (("p1", ""), ("p2", ""), ("p3", "claude-box-h-x-p3-qa-reviewer-t4"))]
+server.annotate_next_action(tasks)
+print(" ".join("%s=%s" % (t["path"].split("/")[1], t["working"]) for t in tasks))
+print(server.box_info("claude-box-h-x-p3-qa-reviewer-t4")["role"], server.box_info("claude-box-h-x-lead-dev-t4-2")["role"])
+PY2
+)"
+assert_eq "a box is the working one only for the task the host recorded it on" \
+  "$(printf '%s' "$working" | head -1)" "p1=True p2=False p3=True"
+assert_eq "and a box name with its project still names its role" \
+  "$(printf '%s' "$working" | sed -n 2p)" "qa-reviewer lead-dev"
+
 summary
