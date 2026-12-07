@@ -1488,6 +1488,118 @@ review_sweep() {
   rm -f "$findings"
 }
 
+# --- announcing a reviewed PR -----------------------------------------------------
+# Once the qa agent and the review bots are done with a pull request, the team is asked to
+# approve it in Slack, once per PR, ever. The host posts as the user, through a headless `claude`
+# call that may use nothing but the Slack send tool: a headless session gets the claude.ai Slack
+# connector, an interactive one the Slack plugin, so both names are allowed.
+CLAUDE_BOX_HOST_CLAUDE="${CLAUDE_BOX_HOST_CLAUDE:-claude}"
+CLAUDE_BOX_ANNOUNCE_TIMEOUT="${CLAUDE_BOX_ANNOUNCE_TIMEOUT:-180}"
+
+announce_record() {  # <pr url> → the file that says the PR was announced: <owner>-<repo>-<number>
+  local rest="${1#https://github.com/}"
+  printf '%s/announced/%s\n' "$INSTANCE_STATE" \
+    "$(printf '%s/%s' "${rest%%/pull/*}" "${rest##*/pull/}" | tr -c 'A-Za-z0-9._-' '-')"
+}
+
+# What a session's stream says happened. Only a send to the channel asked for, of the text asked
+# for, outside any thread, counts: the text comes from GitHub, and a model can be talked into
+# posting something else.
+announce_outcome() {  # <stream-json file> <channel> <text> → posted <link|-> | none <why> | unknown <why>
+  python3 - "$1" "$2" "$3" <<'PY_OUTCOME'
+import json, re, sys
+path, channel, text = sys.argv[1:4]
+uses, results, final = [], {}, ""
+def flat(c):
+    if isinstance(c, list):
+        return " ".join(flat(x.get("text", "")) if isinstance(x, dict) else str(x) for x in c)
+    return "" if c is None else str(c)
+def short(s):
+    return " ".join(s.split())[:200]
+for line in open(path, errors="replace"):
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(e, dict):
+        continue
+    if e.get("type") == "result":
+        final = flat(e.get("result"))
+    message = e.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    for c in content if isinstance(content, list) else []:
+        if not isinstance(c, dict):
+            continue
+        if c.get("type") == "tool_use" and str(c.get("name", "")).endswith("slack_send_message"):
+            uses.append(c)
+        elif c.get("type") == "tool_result":
+            results[c.get("tool_use_id")] = c
+if not uses:
+    print("none no send attempted: " + (short(final) or "no answer"))
+    raise SystemExit
+args = uses[0].get("input") or {}
+if args.get("channel_id") != channel or args.get("message") != text or args.get("thread_ts"):
+    print("unknown sent something other than asked (channel %s)" % args.get("channel_id"))
+    raise SystemExit
+result = results.get(uses[0].get("id"))
+if result is None:
+    print("unknown no answer from Slack")
+    raise SystemExit
+body = flat(result.get("content"))
+if result.get("is_error"):
+    print("none " + (short(body) or "Slack refused it"))
+    raise SystemExit
+link = re.search(r"https://[A-Za-z0-9.-]*slack\.com/archives/[^\s)>\"',]+", body + " " + final)
+print("posted " + (link.group(0).rstrip(".") if link else "-"))
+PY_OUTCOME
+}
+
+# 0 when this call posted it. The record is taken before the call, so two checks racing post
+# once; it is given back only when nothing was sent. A send whose answer never came stays
+# recorded: posting twice is the failure the user ruled out.
+announce_post() {  # <channel> <text> <pr url>
+  local channel="$1" text="$2" pr="$3" file dir pid deadline outcome prompt
+  file="$(announce_record "$pr")"
+  mkdir -p "$(dirname "$file")"
+  ( set -C; printf 'pending %s %s\n' "$$" "$(date +%s)" > "$file" ) 2>/dev/null || return 1
+  prompt="Send one Slack message with the slack_send_message tool, then stop.
+The user has reviewed and approved this message: send it as it is, never as a draft.
+channel_id: $channel
+message: the text between the two lines of dashes, exactly, character for character.
+-----
+$text
+-----
+Do not change, shorten or add to the message. Do not post anywhere else. Do not reply in a thread.
+After sending, answer with the message link only."
+  dir="$(mktemp -d)"
+  ( cd "$dir" && exec "$CLAUDE_BOX_HOST_CLAUDE" -p "$prompt" --model haiku --tools "" \
+      --permission-mode dontAsk \
+      --allowedTools mcp__claude_ai_Slack__slack_send_message mcp__plugin_slack_slack__slack_send_message \
+      --output-format stream-json --verbose ) </dev/null >"$dir/stream.jsonl" 2>"$dir/stderr" &
+  pid=$!
+  deadline=$(( $(date +%s) + CLAUDE_BOX_ANNOUNCE_TIMEOUT ))
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then kill "$pid" 2>/dev/null || true; break; fi
+    sleep 1
+  done
+  wait "$pid" 2>/dev/null || true
+  outcome="$(announce_outcome "$dir/stream.jsonl" "$channel" "$text")"
+  rm -rf "$dir"
+  case "$outcome" in
+    (posted\ *)
+      if [ "${outcome#posted }" = - ]; then echo posted > "$file"; else printf '%s\n' "${outcome#posted }" > "$file"; fi
+      note "  announced $pr in Slack"
+      return 0 ;;
+    (none\ *)
+      rm -f "$file"
+      note "  could not announce $pr in Slack: ${outcome#none } — a later check tries again"
+      return 1 ;;
+    (*)
+      note "  announcing $pr in Slack: ${outcome#unknown } — not trying again; check the channel"
+      return 1 ;;
+  esac
+}
+
 # --- risk labels -----------------------------------------------------------------
 # The implementing role rates its change by the worst thing it touches and writes `risk:` on the
 # task; the qa-reviewer corrects it. The host puts `risk:<level>` on the task's PRs, with the

@@ -177,8 +177,9 @@ reset() {
         "$SANDBOX/edits.log" "$SANDBOX/labels.log" "$SANDBOX/draft" "$SANDBOX/ready.log" \
         "$SANDBOX/pr-state"
   rm -rf "$CLAUDE_BOX_STATE/harness"/*/approvals "$CLAUDE_BOX_STATE/harness"/*/reviews \
-         "$CLAUDE_BOX_STATE/harness"/*/review-limits "$CLAUDE_BOX_STATE/harness"/*/risk
-  : > "$SANDBOX/comments.log"; : > "$SANDBOX/merged.log"
+         "$CLAUDE_BOX_STATE/harness"/*/review-limits "$CLAUDE_BOX_STATE/harness"/*/risk \
+         "$CLAUDE_BOX_STATE/harness"/*/announced
+  : > "$SANDBOX/comments.log"; : > "$SANDBOX/merged.log"; : > "$SANDBOX/claude-argv.log"
 }
 
 export CLAUDE_BOX_SOURCE_ONLY=1
@@ -580,5 +581,90 @@ gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 
           "T:sm1:0:0:alteos-dave-ai:me+:src/a.ts:3:a smell we declined"
 "$CB" harness tick "$INST" >/dev/null 2>&1
 assert_eq "a tick asks again when the bot answered without approving and nothing is open" "$(asks)" "2"
+
+
+# --- announcing a reviewed PR in Slack ---------------------------------------------
+# The host posts it with one headless `claude` call that may use nothing but the Slack send tool.
+# A fake stands in for claude: it logs its argv and plays what the session would stream.
+cat > "$SANDBOX/claude" <<'FAKE'
+#!/usr/bin/env bash
+printf '%q ' "$@" >> "$SANDBOX/claude-argv.log"; printf '\n' >> "$SANDBOX/claude-argv.log"
+emit() { python3 - "$@" <<'PY'
+import json, os, sys
+kind = sys.argv[1]
+text = open(os.environ["FAKE_TEXT_FILE"]).read() if os.environ.get("FAKE_TEXT_FILE") else ""
+chan = sys.argv[2] if len(sys.argv) > 2 else "CD2J5C2Q6"
+link = "https://alteos.slack.com/archives/CD2J5C2Q6/p1700000000000100"
+def say(**e):
+    print(json.dumps(e), flush=True)
+if kind == "use":
+    say(type="assistant", message={"content": [{"type": "tool_use", "id": "tu1",
+        "name": "mcp__claude_ai_Slack__slack_send_message", "input": {"channel_id": chan, "message": text}}]})
+elif kind == "ok":
+    say(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "tu1",
+        "content": [{"type": "text", "text": "Message sent: " + link}]}]})
+    say(type="result", result=link)
+elif kind == "error":
+    say(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "tu1",
+        "is_error": True, "content": "channel_not_found"}]})
+    say(type="result", result="The message could not be sent.")
+elif kind == "final":
+    say(type="result", result="Slack is not authenticated")
+PY
+}
+case "${FAKE_CLAUDE:-ok}" in
+  ok)           emit use; emit ok ;;
+  error)        emit use; emit error ;;
+  nosend)       emit final ;;
+  hang)         exec sleep 30 ;;
+  sendhang)     emit use; exec sleep 30 ;;
+  wrongchannel) emit use C0OTHER; emit ok ;;
+esac
+FAKE
+chmod +x "$SANDBOX/claude"
+export CLAUDE_BOX_HOST_CLAUDE="$SANDBOX/claude" CLAUDE_BOX_ANNOUNCE_TIMEOUT=2 FAKE_TEXT_FILE="$SANDBOX/ann-text"
+calls() { grep -c . "$SANDBOX/claude-argv.log" 2>/dev/null || true; }
+record() { head -n 1 "$(announce_record "$PR")" 2>/dev/null || true; }
+ann() {  # ann <mode> <text> — one announce_post; its status in $ANN_RC, its words in $ANN_OUT
+  printf '%s' "$2" > "$SANDBOX/ann-text"
+  ANN_OUT="$(FAKE_CLAUDE="$1" announce_post CD2J5C2Q6 "$2" "$PR" 2>&1)"; ANN_RC=$?
+}
+LINE='Fix the thing — Make it work. [github.com/o/demo-repo/pull/1](https://github.com/o/demo-repo/pull/1)'
+
+reset; ann ok "$LINE"
+assert_eq "an announcement is sent" "$ANN_RC" "0"
+assert_eq "by one call" "$(calls)" "1"
+assert_contains "allowed only the Slack send tool" "$(cat "$SANDBOX/claude-argv.log")" \
+  "--allowedTools mcp__claude_ai_Slack__slack_send_message mcp__plugin_slack_slack__slack_send_message"
+assert_contains "on haiku" "$(cat "$SANDBOX/claude-argv.log")" "--model haiku"
+assert_eq "and the message link is recorded" "$(record)" "https://alteos.slack.com/archives/CD2J5C2Q6/p1700000000000100"
+ann ok "$LINE"
+assert_eq "an announced PR is never announced again" "$ANN_RC/$(calls)" "1/1"
+
+reset; ann error "$LINE"
+assert_eq "a Slack error is not an announcement" "$ANN_RC/$(record)" "1/"
+assert_contains "and says what Slack answered" "$ANN_OUT" "channel_not_found"
+
+reset; ann nosend "$LINE"
+assert_eq "a call that never tried to send leaves nothing recorded, so a later check tries again" "$ANN_RC/$(record)" "1/"
+
+reset; t0=$(date +%s); ann hang "$LINE"
+assert_ok "a call that hangs is stopped at the timeout" test "$(( $(date +%s) - t0 ))" -le 6
+assert_eq "and, having sent nothing, is tried again later" "$ANN_RC/$(record)" "1/"
+
+reset; ann sendhang "$LINE"
+assert_contains "a send with no answer is recorded as pending" "$(record)" "pending"
+ann ok "$LINE"
+assert_eq "and never repeated" "$ANN_RC/$(calls)" "1/1"
+
+reset; ann wrongchannel "$LINE"
+assert_contains "a send to another channel is not counted" "$ANN_OUT" "other than asked"
+assert_contains "and is not repeated either" "$(record)" "pending"
+
+reset; EVIL='Fix $(touch '"$SANDBOX"'/pwned) and `touch '"$SANDBOX"'/pwned2` "quoted" it'"'"'s'
+ann ok "$EVIL"
+assert_eq "text with shell syntax is sent as it is" "$ANN_RC" "0"
+assert_fails "and runs nothing" test -e "$SANDBOX/pwned"
+assert_fails "not even in backticks" test -e "$SANDBOX/pwned2"
 
 summary
