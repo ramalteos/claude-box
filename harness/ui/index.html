@@ -365,6 +365,7 @@ tr:hover td { background: var(--panel-2); }
   <div class="tabs-wrap">
     <nav class="tabs" role="tablist">
       <button class="tab" role="tab" data-tab="prs">Pull requests <span class="tab-count" id="prscount"></span></button>
+      <button class="tab" role="tab" data-tab="merged">Merged &amp; closed <span class="tab-count" id="mergedcount"></span></button>
       <button class="tab" role="tab" data-tab="activity">Activity <span class="tab-count" id="timelinecount"></span></button>
       <button class="tab" role="tab" data-tab="runs">Runs <span class="tab-count" id="runscount"></span></button>
       <button class="tab" role="tab" data-tab="objectives">Objectives <span class="tab-count" id="objectivescount"></span></button>
@@ -377,6 +378,7 @@ tr:hover td { background: var(--panel-2); }
       <button class="tab" role="tab" data-tab="refused">Refused dispatches <span class="tab-count" id="rejectedcount"></span></button>
     </nav>
     <section class="tabpanel" role="tabpanel" data-panel="prs" id="sec-prs"><div class="scroll" id="prs"></div></section>
+    <section class="tabpanel" role="tabpanel" data-panel="merged" id="sec-merged" hidden><div class="scroll" id="merged"></div></section>
     <section class="tabpanel" role="tabpanel" data-panel="activity" id="sec-activity" hidden><div class="scroll" id="timeline"></div></section>
     <section class="tabpanel" role="tabpanel" data-panel="runs" id="sec-runs" hidden><div class="scroll" id="ticks"></div></section>
     <section class="tabpanel" role="tabpanel" data-panel="objectives" id="sec-objectives" hidden><div class="scroll" id="objectives"></div></section>
@@ -654,10 +656,11 @@ function render(s) {
     </tbody></table>` : `<div class="empty">No projects yet — <code>claude-box harness do "&lt;what you want&gt;"</code></div>`);
 
   // every PR, whether or not it needs you right now; merged, closed and closed-out ones are
-  // history and sit in their own table below the open ones
+  // history and get their own tab
   const prs = s.prs || [];
   const open = prs.filter(p => !p.finished), finished = prs.filter(p => p.finished);
   n("prscount", open.length);
+  n("mergedcount", finished.length);
   const ciColour = (ci) => ci === "passing" ? "var(--ok)" : ci === "failing" ? "var(--bad)"
                         : ci === "running" ? "var(--warn)" : "var(--ink-3)";
   const prRow = (p) => `<tr style="cursor:pointer" onclick="showTask(${jsq(p.task)})">
@@ -667,7 +670,7 @@ function render(s) {
       <td><div class="t">${esc(p.title)}</div>
           <div class="dim mono">${esc(p.project)}/${esc(p.id)}${p.repo ? ` · ${esc(p.repo.split("/").pop())}` : ""}</div></td>
       <td>${esc(p.state || "?")}
-          ${p.merge_state && p.merge_state !== "CLEAN" ? `<div class="dim">${esc(p.merge_state.toLowerCase())}</div>` : ""}
+          ${!p.finished && p.merge_state && p.merge_state !== "CLEAN" ? `<div class="dim">${esc(p.merge_state.toLowerCase())}</div>` : ""}
           ${p.working ? `<div class="chip" style="color:var(--ok)">working</div>` : ""}</td>
       <td style="color:${ciColour(p.ci)}">${esc(p.ci === "none-ran" ? "no job ran" : (p.ci || "—"))}
           ${p.ci_detail ? `<div class="dim" style="color:var(--ink-3)">${esc(p.ci_detail)}</div>` : ""}
@@ -680,8 +683,8 @@ function render(s) {
           ${p.additions != null ? `<div>+${esc(p.additions)}/-${esc(p.deletions ?? 0)}</div>` : ""}</td>
     </tr>`;
   const prTable = (rows) => `<table><thead><tr><th>PR</th><th>task</th><th>state</th><th>CI</th><th>verdicts</th><th>size</th></tr></thead><tbody>${rows.map(prRow).join("")}</tbody></table>`;
-  setHTML("prs", (open.length ? prTable(open) : `<div class="empty">No open pull requests.</div>`)
-    + (finished.length ? `<h3 style="margin:14px 0 6px">Merged &amp; closed <span class="dim">${finished.length}</span></h3>${prTable(finished)}` : ""));
+  setHTML("prs", open.length ? prTable(open) : `<div class="empty">No open pull requests.</div>`);
+  setHTML("merged", finished.length ? prTable(finished) : `<div class="empty">Nothing merged or closed yet.</div>`);
 
   // board
   const byStatus = {};

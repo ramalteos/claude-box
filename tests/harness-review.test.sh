@@ -29,6 +29,7 @@ case "$1 $2" in
   "pr view")
     case "$fields" in
       headRefOid)                        printf '%s\n' "$head" ;;
+      state)                             cat "$SANDBOX/pr-state" 2>/dev/null || printf 'OPEN\n' ;;
       state,isDraft)                     printf 'OPEN draft=%s\n' "$draft" ;;
       baseRefName)                       printf 'main\n' ;;
       mergeable,baseRefName)             printf 'MERGEABLE main\n' ;;
@@ -67,6 +68,7 @@ while IFS='|' read -r glob doc key value; do
   case "$name" in $glob) ;; *) continue ;; esac
   case "$key" in
     __head) printf '%s\n' "$value" > "$SANDBOX/gh-head"; continue ;;
+    __state) printf '%s\n' "$value" > "$SANDBOX/pr-state"; continue ;;
     __copy) cp "$value" "$doc"; continue ;;
   esac
   python3 - "$doc" "$key" "$value" <<'PY'
@@ -172,7 +174,8 @@ asks() { grep -c . "$SANDBOX/comments.log" 2>/dev/null || true; }
 reset() {
   rm -f "$T"/*.md "$SANDBOX"/gh-head "$SANDBOX"/gql-*.json "$SANDBOX/on-comment.json" \
         "$SANDBOX/hook-writes" "$SANDBOX/merged.log" "$SANDBOX/comments.log" \
-        "$SANDBOX/edits.log" "$SANDBOX/labels.log" "$SANDBOX/draft" "$SANDBOX/ready.log"
+        "$SANDBOX/edits.log" "$SANDBOX/labels.log" "$SANDBOX/draft" "$SANDBOX/ready.log" \
+        "$SANDBOX/pr-state"
   rm -rf "$CLAUDE_BOX_STATE/harness"/*/approvals "$CLAUDE_BOX_STATE/harness"/*/reviews \
          "$CLAUDE_BOX_STATE/harness"/*/review-limits "$CLAUDE_BOX_STATE/harness"/*/risk
   : > "$SANDBOX/comments.log"; : > "$SANDBOX/merged.log"
@@ -535,6 +538,25 @@ reset; task t1 in-progress changes-requested; : > "$ARGV"
 gql 1 aaa "T:th9:0:0:coderabbitai:coderabbitai:src/z.ts:9:Fix z"
 "$CB" harness do "$INST" --task "$TASK" --max-rounds 1 >/dev/null 2>&1
 assert_ok "an in-progress task's implementer gets the open threads" grep -q 'discussion_th9' "$ARGV"
+
+# A pull request you merged is the task's end: resume records it done instead of reviewing a PR
+# that is no longer open. Only when every PR on it merged; a closed one is not a merge.
+reset; task t1 in-review approved; : > "$ARGV"; printf 'MERGED\n' > "$SANDBOX/pr-state"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 2 2>&1)"
+assert_eq "a task whose PRs all merged is done on resume" "$(task_status "$DOC")" "done"
+assert_contains "and says so in the task" "$(cat "$DOC")" "every pull request merged"
+assert_eq "and no box ran for it" "$(grep -c -e '-qa-reviewer-t1$' -e '-software-engineer-t1$' "$ARGV")" "0"
+assert_eq "nor was any bot asked" "$(asks)" "0"
+reset; task t1 in-review approved; printf 'CLOSED\n' > "$SANDBOX/pr-state"
+"$CB" harness do "$INST" --task "$TASK" --max-rounds 1 >/dev/null 2>&1
+assert_eq "a closed, unmerged PR leaves the task where it was" "$(task_status "$DOC")" "in-review"
+
+# Merged while the run works on it: the next round sees it and stops, no review of a merged PR.
+reset; task t1 in-review; : > "$ARGV"
+writes "*-qa-reviewer-t1|$DOC|qa|changes-requested" "*-software-engineer-t1|-|__state|MERGED"
+"$CB" harness do "$INST" --task "$TASK" --max-rounds 3 >/dev/null 2>&1
+assert_eq "a PR merged during the run ends the task done" "$(task_status "$DOC")" "done"
+assert_eq "with no second review" "$(grep -c -e '-qa-reviewer-t1$' "$ARGV")" "1"
 
 # --- harness tick ---------------------------------------------------------------
 reset; task t1 in-review approved

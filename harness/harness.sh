@@ -2874,6 +2874,27 @@ okf_normalise() {
   return 0
 }
 
+# Every pull request on the task merged: the work landed, so the task is done. The
+# project-manager reflects this at a tick, but harness do never runs one, so a PR you merged
+# left its task in review and the next resume reviewed it again. A closed PR is not a merge:
+# that one stays yours to call. 0 when it moved the task.
+reflect_merged() {  # <doc>
+  local doc="$1" pr state prs="" n=0
+  case "$(task_status "$doc")" in (ready|in-progress|in-review|blocked) ;; (*) return 1 ;; esac
+  command -v "$GH_BIN" >/dev/null 2>&1 || return 1
+  while IFS= read -r pr; do
+    [ -n "$pr" ] || continue
+    state="$("$GH_BIN" pr view "$pr" --json state --jq .state 2>/dev/null | tr -d '[:space:]' || true)"
+    [ "$state" = MERGED ] || return 1
+    prs="$prs $pr"; n=$((n + 1))
+  done < <(fm_list_items "$doc" pr)
+  [ "$n" -gt 0 ] || return 1
+  set_workflow "$doc" done
+  task_append_note "$doc" "- host $(date -u +%Y-%m-%d): every pull request merged (${prs# }) — done"
+  note "  ${doc#"$INSTANCE"/}: every pull request merged — done"
+  return 0
+}
+
 board_normalise() {
   local scope="$1" t doc prs reason
   clear_dead_box_markers
@@ -2881,6 +2902,7 @@ board_normalise() {
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     doc="$INSTANCE/$t"
+    if reflect_merged "$doc"; then continue; fi
     # A verdict that parks work on a human is not one any more: CI is the source of truth.
     case "$(task_field "$doc" qa)" in
       (''|approved|changes-requested) ;;
@@ -4230,6 +4252,8 @@ $(review_message "$findings" "$role")"
     while [ "$round" -le "$rounds" ] && [ "$review_round" -lt "$CLAUDE_BOX_REVIEW_ROUNDS" ]; do
       local st; st="$(task_status "$doc")"
       [ "$st" = in-review ] || break
+      # Merged while this run worked on it (you merge, the bots were still being waited on).
+      if reflect_merged "$doc"; then break; fi
       # A question put to you is not work lead-dev can do, and reviewing the same pull request
       # again only repeats it: one PR collected nine identical rounds, qa and lead-dev handing an
       # unanswered question back and forth. Nothing is reviewed until you answer; the next

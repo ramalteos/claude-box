@@ -439,7 +439,8 @@ PY
 )"
 assert_eq "merged, closed and closed-out PRs are finished; open ones are not" "$finished" \
   "behind=True closedout=True dropped=True merged=True open=False unknown=False"
-assert_contains "the page lists finished PRs in their own table" "$html" 'Merged &amp; closed'
+assert_contains "finished PRs have their own tab" "$html" 'data-tab="merged">Merged &amp; closed'
+assert_contains "which lists them" "$html" 'setHTML("merged", finished.length ? prTable(finished)'
 assert_contains "and counts only the open ones on the tab" "$html" 'n("prscount", open.length)'
 
 summary
