@@ -659,8 +659,11 @@ def pull_requests(task_list: list) -> list:
                               and pr.get("ci") == "passing" and pr.get("state") == "OPEN"),
                 "files": pr.get("changedFiles"), "additions": pr.get("additions"),
                 "deletions": pr.get("deletions"),
+                # History, not a decision: merged or closed on GitHub, or on a task you closed out.
+                "finished": (pr.get("state") in ("MERGED", "CLOSED")
+                             or task["status"] in ("done", "cancelled")),
             })
-    out.sort(key=lambda r: (r["state"] != "OPEN", r["number"] or 0))
+    out.sort(key=lambda r: (r["finished"], r["state"] != "OPEN", r["number"] or 0))
     return out
 
 
@@ -1241,7 +1244,7 @@ def state() -> dict:
 # A page that can ACT needs more than "it is only on localhost": any website you visit can
 # POST to 127.0.0.1 without a CORS preflight. So every write carries a token minted at
 # startup and handed to the page in its HTML — a third-party page cannot read it.
-API_VERSION = 19          # bump when the payload the page depends on changes
+API_VERSION = 20          # bump when the payload the page depends on changes
 ACTION_TOKEN = os.urandom(16).hex()
 ACTIONS_ENABLED = os.environ.get("CB_UI_ACTIONS", "0") == "1"
 # The page is read from disk on every request, but this module is not: a server started

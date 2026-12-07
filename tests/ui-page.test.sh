@@ -420,4 +420,26 @@ assert_contains "knowledge has its own section" "$html" 'id="sec-knowledge"'
 assert_contains "its documents open in the drawer" "$html" "function showKnowledge(path)"
 assert_contains "and the empty state names who fills it" "$html" "cataloguer</code> box"
 
+
+# A merged PR, or one on a task you closed out, is history: it leaves the open list for its own
+# table, so the open list is what still needs a decision. A merged PR the board has not caught
+# up with (the task still in review) is history too.
+finished="$(python3 - "$REPO_DIR/harness/ui" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import server
+def task(tid, status, state):
+    return {"path": "projects/p/tasks/%s.md" % tid, "id": tid, "title": tid, "project": "p",
+            "status": status, "pr_status": [{"number": 1, "url": "u", "state": state}]}
+rows = server.pull_requests([task("open", "in-review", "OPEN"), task("merged", "done", "MERGED"),
+                             task("closedout", "done", "OPEN"), task("dropped", "cancelled", "CLOSED"),
+                             task("behind", "in-review", "MERGED"), task("unknown", "in-review", "")])
+print(" ".join("%s=%s" % (r["id"], r["finished"]) for r in sorted(rows, key=lambda r: r["id"])))
+PY
+)"
+assert_eq "merged, closed and closed-out PRs are finished; open ones are not" "$finished" \
+  "behind=True closedout=True dropped=True merged=True open=False unknown=False"
+assert_contains "the page lists finished PRs in their own table" "$html" 'Merged &amp; closed'
+assert_contains "and counts only the open ones on the tab" "$html" 'n("prscount", open.length)'
+
 summary

@@ -407,7 +407,7 @@ tr:hover td { background: var(--panel-2); }
 </div>
 
 <script>
-const API_EXPECTED = 19;      // must match server.py's API_VERSION
+const API_EXPECTED = 20;      // must match server.py's API_VERSION
 const ACTION_TOKEN = "__ACTION_TOKEN__";
 const ACTIONS_ON = ACTION_TOKEN.length > 0;
 let notified = new Set();
@@ -653,14 +653,14 @@ function render(s) {
     </tr>`).join("")}
     </tbody></table>` : `<div class="empty">No projects yet — <code>claude-box harness do "&lt;what you want&gt;"</code></div>`);
 
-  // every PR, whether or not it needs you right now
+  // every PR, whether or not it needs you right now; merged, closed and closed-out ones are
+  // history and sit in their own table below the open ones
   const prs = s.prs || [];
-  n("prscount", prs.length);
+  const open = prs.filter(p => !p.finished), finished = prs.filter(p => p.finished);
+  n("prscount", open.length);
   const ciColour = (ci) => ci === "passing" ? "var(--ok)" : ci === "failing" ? "var(--bad)"
                         : ci === "running" ? "var(--warn)" : "var(--ink-3)";
-  setHTML("prs", prs.length ? `
-    <table><thead><tr><th>PR</th><th>task</th><th>state</th><th>CI</th><th>verdicts</th><th>size</th></tr></thead><tbody>
-    ${prs.map(p => `<tr style="cursor:pointer" onclick="showTask(${jsq(p.task)})">
+  const prRow = (p) => `<tr style="cursor:pointer" onclick="showTask(${jsq(p.task)})">
       <td><a href="${esc(p.url || "#")}" target="_blank" rel="noopener noreferrer"
              onclick="event.stopPropagation()">#${esc(p.number ?? "?")}</a>
           ${p.draft ? `<div class="dim">draft</div>` : ""}</td>
@@ -678,8 +678,10 @@ function render(s) {
           ${p.arch ? `<span class="chip">arch ${esc(p.arch)}</span>` : ""}</td>
       <td class="mono dim">${p.files != null ? `${esc(p.files)} files` : ""}
           ${p.additions != null ? `<div>+${esc(p.additions)}/-${esc(p.deletions ?? 0)}</div>` : ""}</td>
-    </tr>`).join("")}
-    </tbody></table>` : `<div class="empty">No pull requests yet.</div>`);
+    </tr>`;
+  const prTable = (rows) => `<table><thead><tr><th>PR</th><th>task</th><th>state</th><th>CI</th><th>verdicts</th><th>size</th></tr></thead><tbody>${rows.map(prRow).join("")}</tbody></table>`;
+  setHTML("prs", (open.length ? prTable(open) : `<div class="empty">No open pull requests.</div>`)
+    + (finished.length ? `<h3 style="margin:14px 0 6px">Merged &amp; closed <span class="dim">${finished.length}</span></h3>${prTable(finished)}` : ""));
 
   // board
   const byStatus = {};
