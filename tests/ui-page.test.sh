@@ -517,4 +517,33 @@ assert_eq "review again says which harness run already drives the task, and star
 assert_eq "and which box already works it" "$(printf '%s' "$again" | sed -n 2p)" "False True"
 assert_eq "once nobody works it, it starts one run" "$(printf '%s' "$again" | sed -n 3p)" "True 1"
 
+
+# A PR the host announced in Slack says so on its row, with the message link when it has one.
+announced="$(python3 - "$REPO_DIR/harness/ui" <<'PY2'
+import pathlib, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import server
+inst = pathlib.Path(tempfile.mkdtemp())
+server.HARNESS_STATE = inst / "state"
+folder = inst / "state" / "announced"
+folder.mkdir(parents=True)
+(folder / "o-r-1").write_text("https://alteos.slack.com/archives/CD2J5C2Q6/p1\n")
+(folder / "o-r-2").write_text("posted\n")
+(folder / "o-r-4").write_text("pending 123 1700000000\n")
+print("|".join(server.announcement(u) for u in (
+    "https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2", "https://github.com/o/r/pull/3",
+    "https://github.com/o/r/pull/4", "not-a-url")))
+task = {"path": "projects/p/tasks/t1.md", "id": "t1", "title": "T", "project": "p", "status": "in-review",
+        "pr_status": [{"url": "https://github.com/o/r/pull/1", "number": 1, "state": "OPEN"}]}
+print(server.pull_requests([task])[0]["announced"])
+PY2
+)"
+assert_eq "an announced PR's record is read by its URL" "$(printf '%s' "$announced" | sed -n 1p)" \
+  "https://alteos.slack.com/archives/CD2J5C2Q6/p1|posted||pending 123 1700000000|"
+assert_eq "and carried on its PR row" "$(printf '%s' "$announced" | sed -n 2p)" \
+  "https://alteos.slack.com/archives/CD2J5C2Q6/p1"
+assert_contains "the row shows it" "$html" "p.announced"
+assert_contains "as announcing while the send is unconfirmed" "$html" ">announcing<"
+assert_contains "the page expects the payload that carries it" "$html" "const API_EXPECTED = 21;"
+
 summary

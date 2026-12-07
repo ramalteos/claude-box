@@ -642,6 +642,17 @@ def roles() -> list:
     return out
 
 
+def announcement(url: str) -> str:
+    """What the host recorded about announcing this PR in Slack: the message link, "posted", a
+    "pending …" send whose answer never came, or "" when it was not announced. The record is
+    announced/<owner>-<repo>-<number>, as harness.sh's announce_record names it."""
+    m = re.match(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)", url or "")
+    if not m:
+        return ""
+    key = re.sub(r"[^A-Za-z0-9._-]", "-", "%s/%s/%s" % m.groups())
+    return read_text(HARNESS_STATE / "announced" / key, 400).split("\n", 1)[0].strip()
+
+
 def pull_requests(task_list: list) -> list:
     """Every PR the panel knows about, always visible.
 
@@ -659,6 +670,7 @@ def pull_requests(task_list: list) -> list:
                 "caused_here": pr.get("caused_here") or [],
                 "pre_existing": pr.get("pre_existing") or [],
                 "merge_state": pr.get("mergeStateStatus", ""),
+                "announced": announcement(pr.get("url") or ""),
                 "qa": task.get("qa", ""), "arch": task.get("arch", ""),
                 "status": task["status"], "working": bool(task.get("working")),
                 "mergeable": (task.get("qa") == "approved" and not pr.get("isDraft")
@@ -1297,7 +1309,7 @@ def state() -> dict:
 # A page that can ACT needs more than "it is only on localhost": any website you visit can
 # POST to 127.0.0.1 without a CORS preflight. So every write carries a token minted at
 # startup and handed to the page in its HTML — a third-party page cannot read it.
-API_VERSION = 20          # bump when the payload the page depends on changes
+API_VERSION = 21          # bump when the payload the page depends on changes
 ACTION_TOKEN = os.urandom(16).hex()
 ACTIONS_ENABLED = os.environ.get("CB_UI_ACTIONS", "0") == "1"
 # The page is read from disk on every request, but this module is not: a server started
