@@ -594,37 +594,53 @@ cat > "$SANDBOX/claude" <<'FAKE'
 #!/usr/bin/env bash
 printf '%q ' "$@" >> "$SANDBOX/claude-argv.log"; printf '\n' >> "$SANDBOX/claude-argv.log"
 [ "$1" = -p ] && printf '%s\n' "$2" >> "$SANDBOX/claude-prompts.log"
-emit() { python3 - "$@" <<'PY'
+mode="${FAKE_CLAUDE:-ok}"
+case "$mode" in
+  hang)     exec sleep 30 ;;
+  stubborn) trap '' TERM; exec sleep 30 ;;
+esac
+exec python3 - "$mode" <<'PY'
 import json, os, sys
-kind = sys.argv[1]
+mode = sys.argv[1]
 text = open(os.environ["FAKE_TEXT_FILE"]).read() if os.environ.get("FAKE_TEXT_FILE") else ""
-chan = sys.argv[2] if len(sys.argv) > 2 else "CD2J5C2Q6"
 link = "https://alteos.slack.com/archives/CD2J5C2Q6/p1700000000000100"
 def say(**e):
     print(json.dumps(e), flush=True)
-if kind == "use":
-    say(type="assistant", message={"content": [{"type": "tool_use", "id": "tu1",
-        "name": "mcp__claude_ai_Slack__slack_send_message", "input": {"channel_id": chan, "message": text}}]})
-elif kind == "ok":
-    say(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "tu1",
-        "content": [{"type": "text", "text": "Message sent: " + link}]}]})
-    say(type="result", result=link)
-elif kind == "error":
-    say(type="user", message={"content": [{"type": "tool_result", "tool_use_id": "tu1",
-        "is_error": True, "content": "channel_not_found"}]})
-    say(type="result", result="The message could not be sent.")
-elif kind == "final":
-    say(type="result", result="Slack is not authenticated")
+def use(i, chan="CD2J5C2Q6", msg=None, **extra):
+    say(type="assistant", message={"content": [{"type": "tool_use", "id": i,
+        "name": "mcp__claude_ai_Slack__slack_send_message",
+        "input": dict({"channel_id": chan, "message": text if msg is None else msg}, **extra)}]})
+def res(i, body, error=False):
+    c = {"type": "tool_result", "tool_use_id": i, "content": [{"type": "text", "text": body}]}
+    if error:
+        c["is_error"] = True
+    say(type="user", message={"content": [c]})
+def final(t):
+    say(type="result", result=t)
+if mode == "ok":
+    use("tu1"); res("tu1", "Message sent: " + link); final(link)
+elif mode == "error":
+    use("tu1"); res("tu1", "channel_not_found", True); final("The message could not be sent.")
+elif mode == "nosend":
+    final("Slack is not authenticated")
+elif mode == "sendhang":
+    use("tu1"); os.execvp("sleep", ["sleep", "30"])
+elif mode == "wrongchannel":
+    use("tu1", "C0OTHER"); res("tu1", "Message sent: " + link); final(link)
+elif mode == "timeouterr":
+    use("tu1"); res("tu1", "MCP error -32001: Request timed out", True); final("timed out")
+elif mode == "errthenok":
+    use("tu1"); res("tu1", "channel_not_found", True)
+    use("tu2", "#pull-request-review"); res("tu2", "Message sent: " + link); final(link)
+elif mode == "okthenother":
+    use("tu1"); res("tu1", "Message sent: " + link); use("tu2", "C0GENERAL"); res("tu2", "Message sent"); final(link)
+elif mode == "othertext":
+    use("tu1", msg="something else"); res("tu1", "Message sent: " + link); final(link)
+elif mode == "thread":
+    use("tu1", thread_ts="1700000000.000100"); res("tu1", "Message sent: " + link); final(link)
+elif mode == "evillink":
+    use("tu1"); res("tu1", "Message sent: https://evilslack.com/archives/C1/p1"); final("https://evilslack.com/archives/C1/p1")
 PY
-}
-case "${FAKE_CLAUDE:-ok}" in
-  ok)           emit use; emit ok ;;
-  error)        emit use; emit error ;;
-  nosend)       emit final ;;
-  hang)         exec sleep 30 ;;
-  sendhang)     emit use; exec sleep 30 ;;
-  wrongchannel) emit use C0OTHER; emit ok ;;
-esac
 FAKE
 chmod +x "$SANDBOX/claude"
 export CLAUDE_BOX_HOST_CLAUDE="$SANDBOX/claude" CLAUDE_BOX_ANNOUNCE_TIMEOUT=2 FAKE_TEXT_FILE="$SANDBOX/ann-text"
@@ -658,19 +674,38 @@ assert_ok "a call that hangs is stopped at the timeout" test "$(( $(date +%s) - 
 assert_eq "and, having sent nothing, is tried again later" "$ANN_RC/$(record)" "1/"
 
 reset; ann sendhang "$LINE"
-assert_contains "a send with no answer is recorded as pending" "$(record)" "pending"
+assert_contains "a send with no answer is recorded as unconfirmed" "$(record)" "unknown"
 ann ok "$LINE"
 assert_eq "and never repeated" "$ANN_RC/$(calls)" "1/1"
 
 reset; ann wrongchannel "$LINE"
 assert_contains "a send to another channel is not counted" "$ANN_OUT" "other than asked"
-assert_contains "and is not repeated either" "$(record)" "pending"
+assert_contains "and is not repeated either" "$(record)" "unknown"
 
 reset; EVIL='Fix $(touch '"$SANDBOX"'/pwned) and `touch '"$SANDBOX"'/pwned2` "quoted" it'"'"'s'
 ann ok "$EVIL"
 assert_eq "text with shell syntax is sent as it is" "$ANN_RC" "0"
 assert_fails "and runs nothing" test -e "$SANDBOX/pwned"
 assert_fails "not even in backticks" test -e "$SANDBOX/pwned2"
+
+# Only a send Slack plainly refused is safe to try again: anything else may have posted.
+reset; ann timeouterr "$LINE"
+assert_contains "a send that errored without a clear refusal is unconfirmed" "$(record)" "unknown"
+ann ok "$LINE"
+assert_eq "and is never tried again" "$(calls)" "1"
+reset; ann errthenok "$LINE"
+assert_contains "a retry inside the call is seen: the PR is never posted again" "$(record)" "unknown"
+assert_contains "and the run says how many sends there were" "$ANN_OUT" "2 sends"
+reset; ann okthenother "$LINE"
+assert_contains "a second send elsewhere is not taken for a clean post" "$(record)" "unknown"
+reset; ann othertext "$LINE"
+assert_contains "a send of other text is not counted" "$(record)" "unknown"
+reset; ann thread "$LINE"
+assert_contains "nor a reply in a thread" "$(record)" "unknown"
+reset; t0=$(date +%s); ann stubborn "$LINE"
+assert_ok "a call that ignores the stop is killed" test "$(( $(date +%s) - t0 ))" -le 12
+reset; ann evillink "$LINE"
+assert_eq "a link outside slack.com is not recorded" "$(record)" "posted"
 
 
 # --- what is announced, and when ---------------------------------------------------
@@ -725,6 +760,14 @@ assert_eq "a head qa did not approve is not announced" "$(calls)" "0"
 stask; GH_DRAFT=true announce_task "$S1" >/dev/null 2>&1
 assert_eq "a draft is not announced" "$(calls)" "0"
 
+stask; gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells." \
+               "T:th1:0:0:coderabbitai:coderabbitai:src/a.ts:1:open thread"
+announce_task "$S1" >/dev/null 2>&1
+assert_eq "a PR with unanswered review comments is not announced" "$(calls)" "0"
+
+stask; FAKE_CLAUDE=sendhang announce_task "$S1" >/dev/null 2>&1
+assert_contains "an unconfirmed send is noted on the task" "$(cat "$S1")" "is unconfirmed"
+
 stask
 python3 - "$S1" <<'PY'
 import sys
@@ -760,9 +803,10 @@ setcfg 'c["slack"] = {"channel": "CD2J5C2Q6"}'
 
 # harness do waits out a usage limit for hours; the team hears about the PR before that wait.
 stask; gql 1 aaa; limited; printf '%s' "$LIMITED" > "$SANDBOX/ann-text"
-CLAUDE_BOX_REVIEW_LIMIT_WAIT=2 "$CB" harness do "$INST" --task projects/demo/tasks/s1.md --review >/dev/null 2>&1
+out="$(CLAUDE_BOX_REVIEW_LIMIT_WAIT=2 "$CB" harness do "$INST" --task projects/demo/tasks/s1.md --review 2>&1)"
 assert_eq "harness do announces a PR whose bot is at its limit" "$(calls)" "1"
-assert_contains "before it waits" "$(prompts)" "$LIMITED"
+assert_contains "with the limit in the line" "$(prompts)" "$LIMITED"
+assert_ok "before it waits" bash -c 'printf "%s\n" "$1" | awk "/announced .* in Slack/ && !a { a = NR } /waiting for the reset/ && !w { w = NR } END { exit !(a && w && a < w) }"' _ "$out"
 
 stask; "$CB" harness tick "$INST" >/dev/null 2>&1
 assert_eq "a tick announces a PR the reviewers are done with" "$(calls)" "1"

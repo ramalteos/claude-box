@@ -248,6 +248,12 @@ the host keeps going:
   is not asked again until the reset it names (five hours when it names none). The run
   waits for the reset (at most `CLAUDE_BOX_REVIEW_LIMIT_WAIT`) and then asks again. A human
   approval of the PR ends the wait at once.
+- `autonomy full` merges only when every bot's latest review of the head is APPROVED, or a
+  human approved it.
+
+Past the cap, press **review again** on the task in the dashboard. It runs
+`claude-box harness do --task <path> --review`, which asks the bots again and sends what
+they find to the implementer.
 
 ### Announcing a reviewed PR in Slack
 
@@ -269,12 +275,6 @@ the host merges.
 - A call that sent nothing (Slack refused, no login) is tried again at the next check. A send
   whose answer never came is not repeated: check the channel yourself.
 - The task's notes carry the message link, and so does the PR row on the dashboard.
-- `autonomy full` merges only when every bot's latest review of the head is APPROVED, or a
-  human approved it.
-
-Past the cap, press **review again** on the task in the dashboard. It runs
-`claude-box harness do --task <path> --review`, which asks the bots again and sends what
-they find to the implementer.
 
 ### Risk labels
 

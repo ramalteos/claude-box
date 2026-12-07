@@ -1509,7 +1509,9 @@ announce_record() {  # <pr url> → the file that says the PR was announced: <ow
 
 # What a session's stream says happened. Only a send to the channel asked for, of the text asked
 # for, outside any thread, counts: the text comes from GitHub, and a model can be talked into
-# posting something else.
+# posting something else. "none" (try again later) needs exactly one send that Slack plainly
+# refused: a timeout, a retry or a second send may each have posted, and posting twice is the
+# one thing the user ruled out.
 announce_outcome() {  # <stream-json file> <channel> <text> → posted <link|-> | none <why> | unknown <why>
   python3 - "$1" "$2" "$3" <<'PY_OUTCOME'
 import json, re, sys
@@ -1539,8 +1541,13 @@ for line in open(path, errors="replace"):
             uses.append(c)
         elif c.get("type") == "tool_result":
             results[c.get("tool_use_id")] = c
+refused = re.compile(r"channel_not_found|not_in_channel|is_archived|invalid_auth|not_authed|"
+                     r"token_revoked|missing_scope|msg_too_long|no_text|permission|denied|not allowed", re.I)
 if not uses:
     print("none no send attempted: " + (short(final) or "no answer"))
+    raise SystemExit
+if len(uses) > 1:
+    print("unknown %d sends in one call: any of them may have posted" % len(uses))
     raise SystemExit
 args = uses[0].get("input") or {}
 if args.get("channel_id") != channel or args.get("message") != text or args.get("thread_ts"):
@@ -1552,16 +1559,22 @@ if result is None:
     raise SystemExit
 body = flat(result.get("content"))
 if result.get("is_error"):
-    print("none " + (short(body) or "Slack refused it"))
+    if refused.search(body):
+        print("none " + short(body))
+    else:
+        print("unknown Slack answered with an error that may not be a refusal: " + (short(body) or "no text"))
     raise SystemExit
-link = re.search(r"https://[A-Za-z0-9.-]*slack\.com/archives/[^\s)>\"',]+", body + " " + final)
-print("posted " + (link.group(0).rstrip(".") if link else "-"))
+# The tool's own answer first: the model's closing words are text it was handed, too.
+pattern = r"https://(?:[A-Za-z0-9-]+\.)?slack\.com/archives/[A-Za-z0-9]+/p[0-9]+"
+link = re.search(pattern, body) or re.search(pattern, final)
+print("posted " + (link.group(0) if link else "-"))
 PY_OUTCOME
 }
 
-# 0 when this call posted it. The record is taken before the call, so two checks racing post
-# once; it is given back only when nothing was sent. A send whose answer never came stays
-# recorded: posting twice is the failure the user ruled out.
+# 0 when this call posted it; 1 when nothing was sent (or it was announced already); 2 when a send
+# may have posted but nobody can say (recorded as "unknown <why>", never tried again). The record
+# is taken before the call, so two checks racing post once, and given back only when nothing was
+# sent: posting twice is the failure the user ruled out.
 announce_post() {  # <channel> <text> <pr url>
   local channel="$1" text="$2" pr="$3" file dir pid deadline outcome prompt
   file="$(announce_record "$pr")"
@@ -1584,7 +1597,13 @@ After sending, answer with the message link only."
   pid=$!
   deadline=$(( $(date +%s) + CLAUDE_BOX_ANNOUNCE_TIMEOUT ))
   while kill -0 "$pid" 2>/dev/null; do
-    if [ "$(date +%s)" -ge "$deadline" ]; then kill "$pid" 2>/dev/null || true; break; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      kill "$pid" 2>/dev/null || true
+      deadline=$(( $(date +%s) + 5 ))
+      while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$deadline" ]; do sleep 1; done
+      kill -9 "$pid" 2>/dev/null || true
+      break
+    fi
     sleep 1
   done
   wait "$pid" 2>/dev/null || true
@@ -1600,8 +1619,9 @@ After sending, answer with the message link only."
       note "  could not announce $pr in Slack: ${outcome#none } — a later check tries again"
       return 1 ;;
     (*)
+      printf 'unknown %s\n' "${outcome#unknown }" > "$file"
       note "  announcing $pr in Slack: ${outcome#unknown } — not trying again; check the channel"
-      return 1 ;;
+      return 2 ;;
   esac
 }
 
@@ -1631,7 +1651,7 @@ announce_text() {  # <doc> <pr url> <limited bot logins, space-separated>
 # Each PR of the task the reviewers are done with goes to the team: qa approved its current head,
 # and every review bot approved that head or is at its usage limit. Never fails the caller.
 announce_task() {  # <doc>
-  local doc="$1" channel pr scan bot limited ready line
+  local doc="$1" channel pr scan bot limited ready line rc record
   channel="$(cfg slack.channel "")"
   [ -n "$channel" ] || return 0
   [ "$(autonomy_mode)" != full ] || return 0
@@ -1644,6 +1664,8 @@ announce_task() {  # <doc>
     [ ! -e "$(announce_record "$pr")" ] || continue
     pr_review_scan "$pr" "$scan" || continue
     awk -F'\t' '$1 == "head" && $3 == "OPEN" && $4 == "false" { f = 1 } END { exit !f }' "$scan" || continue
+    # Unanswered review comments mean a reviewer is still waiting: not done, whatever qa said.
+    if awk -F'\t' '$1 == "finding" { f = 1 } END { exit !f }' "$scan"; then continue; fi
     ready=1 limited=""
     for bot in $(review_bots); do
       case "$(review_latest "$scan" "$bot")" in
@@ -1653,9 +1675,12 @@ announce_task() {  # <doc>
     done
     [ "$ready" = 1 ] || continue
     line="$(announce_text "$doc" "$pr" "$limited")"
-    if announce_post "$channel" "$line" "$pr"; then
-      task_append_note "$doc" "- host $(date -u +%Y-%m-%d): announced $pr in Slack ($(head -n 1 "$(announce_record "$pr")"))"
-    fi
+    rc=0; announce_post "$channel" "$line" "$pr" || rc=$?
+    record="$(head -n 1 "$(announce_record "$pr")" 2>/dev/null || true)"
+    case "$rc" in
+      (0) task_append_note "$doc" "- host $(date -u +%Y-%m-%d): announced $pr in Slack ($record)" ;;
+      (2) task_append_note "$doc" "- host $(date -u +%Y-%m-%d): announcing $pr in Slack is unconfirmed (${record#unknown }) — it is not retried; check the channel" ;;
+    esac
   done < <(fm_list_items "$doc" pr)
   rm -f "$scan"
   return 0
