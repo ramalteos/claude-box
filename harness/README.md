@@ -248,6 +248,27 @@ the host keeps going:
   is not asked again until the reset it names (five hours when it names none). The run
   waits for the reset (at most `CLAUDE_BOX_REVIEW_LIMIT_WAIT`) and then asks again. A human
   approval of the PR ends the wait at once.
+
+### Announcing a reviewed PR in Slack
+
+Once qa approved a PR's head and every bot in `reviewBots` approved that head, or is at its
+usage limit, the host posts the PR for human review in the Slack channel named by
+`slack.channel` in `instance.config.json` (a channel id: `{"slack": {"channel": "CD2J5C2Q6"}}`).
+With no channel set, nothing is posted. In `full` autonomy nothing is posted either, because
+the host merges.
+
+- The post is one line: `<PR title> — <task description>. [github.com/<org>/<repo>/pull/N](<url>)`.
+  A stacked PR adds `(on top of #M)`. A bot at its limit adds
+  `(<bot> at its usage limit: qa agent review only)`.
+- Each PR is announced once, ever. `harness do`, a tick and the usage-limit wait all check,
+  and a record in the host state (`announced/<org>-<repo>-<N>`) stops any second post.
+- It posts as you, through one headless `claude -p --model haiku` call allowed only the Slack
+  send tool: the claude.ai Slack connector, or the Slack plugin when that is what loads.
+  The call is stopped after `CLAUDE_BOX_ANNOUNCE_TIMEOUT` (180 s). `CLAUDE_BOX_HOST_CLAUDE`
+  names the binary.
+- A call that sent nothing (Slack refused, no login) is tried again at the next check. A send
+  whose answer never came is not repeated: check the channel yourself.
+- The task's notes carry the message link, and so does the PR row on the dashboard.
 - `autonomy full` merges only when every bot's latest review of the head is APPROVED, or a
   human approved it.
 

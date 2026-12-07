@@ -1385,6 +1385,8 @@ review_until_answered() {  # <doc> <findings>
     review_approved "$doc" && return 1
     if review_any_limited; then
       review_limit_report
+      # The wait can last hours; the team hears about a PR qa approved before it starts.
+      announce_task "$doc"
       review_wait_limit "$doc" && continue
       return 1
     fi
@@ -1480,9 +1482,12 @@ review_sweep() {
     [ "$(task_field "$f" qa)" = approved ] || continue
     if review_findings "$f" "$findings"; then
       review_send_back "$f" "$findings" "found by a tick"
-    elif ! review_approved "$f"; then
-      review_request "$f" || continue
-      review_pending "$f" || review_ask_again "$f" || true
+    else
+      announce_task "$f"
+      if ! review_approved "$f"; then
+        review_request "$f" || continue
+        review_pending "$f" || review_ask_again "$f" || true
+      fi
     fi
   done <<< "$(find "$INSTANCE/projects" -type f -name '*.md' -path '*/tasks/*' 2>/dev/null | sort)"
   rm -f "$findings"
@@ -1598,6 +1603,62 @@ After sending, answer with the message link only."
       note "  announcing $pr in Slack: ${outcome#unknown } — not trying again; check the channel"
       return 1 ;;
   esac
+}
+
+# The line the team reads: what the PR is and does, what it sits on, and which bot did not review.
+announce_text() {  # <doc> <pr url> <limited bot logins, space-separated>
+  local doc="$1" pr="$2" limited="$3" rest owner repo n info title base m="" summary stack="" bot line
+  rest="${pr#https://github.com/}"; owner="${rest%%/*}"; rest="${rest#*/}"; repo="${rest%%/*}"
+  n="${rest##*/pull/}"
+  info="$("$GH_BIN" pr view "$pr" --json title,baseRefName --jq '.title + "\t" + .baseRefName' 2>/dev/null || true)"
+  title="${info%%$'\t'*}"; base=""
+  case "$info" in (*$'\t'*) base="${info#*$'\t'}" ;; esac
+  [ -n "$title" ] || title="$owner/$repo#$n"
+  if [ -n "$base" ]; then
+    m="$("$GH_BIN" pr list --repo "$owner/$repo" --head "$base" --state open --json number \
+           --jq '.[0].number // empty' 2>/dev/null || true)"
+    m="${m//[!0-9]/}"
+  fi
+  [ -z "$m" ] || stack=" (on top of #$m)"
+  summary="$(task_field "$doc" description)"; summary="${summary%.}"
+  line="$title"
+  [ -z "$summary" ] || line="$line — $summary"
+  line="$line$stack. [github.com/$owner/$repo/pull/$n]($pr)"
+  for bot in $limited; do line="$line ($bot at its usage limit: qa agent review only)"; done
+  printf '%s\n' "$line"
+}
+
+# Each PR of the task the reviewers are done with goes to the team: qa approved its current head,
+# and every review bot approved that head or is at its usage limit. Never fails the caller.
+announce_task() {  # <doc>
+  local doc="$1" channel pr scan bot limited ready line
+  channel="$(cfg slack.channel "")"
+  [ -n "$channel" ] || return 0
+  [ "$(autonomy_mode)" != full ] || return 0
+  [ "$(task_status "$doc")" = in-review ] || return 0
+  [ "$(task_field "$doc" qa)" = approved ] || return 0
+  [ "$(approval_state "$doc")" = current ] || return 0
+  scan="$(mktemp)"
+  while IFS= read -r pr; do
+    [ -n "$pr" ] || continue
+    [ ! -e "$(announce_record "$pr")" ] || continue
+    pr_review_scan "$pr" "$scan" || continue
+    awk -F'\t' '$1 == "head" && $3 == "OPEN" && $4 == "false" { f = 1 } END { exit !f }' "$scan" || continue
+    ready=1 limited=""
+    for bot in $(review_bots); do
+      case "$(review_latest "$scan" "$bot")" in
+        (*" APPROVED") ;;
+        (*) if review_limited "$bot" >/dev/null; then limited="$limited $bot"; else ready=0; fi ;;
+      esac
+    done
+    [ "$ready" = 1 ] || continue
+    line="$(announce_text "$doc" "$pr" "$limited")"
+    if announce_post "$channel" "$line" "$pr"; then
+      task_append_note "$doc" "- host $(date -u +%Y-%m-%d): announced $pr in Slack ($(head -n 1 "$(announce_record "$pr")"))"
+    fi
+  done < <(fm_list_items "$doc" pr)
+  rm -f "$scan"
+  return 0
 }
 
 # --- risk labels -----------------------------------------------------------------
@@ -4531,6 +4592,7 @@ criterion, and hand it back for review. Never ask a human to run anything locall
       run_role_sync "$role" "$t" "$trepo" "$(review_message "$findings" "$role")" || true
       review_round=$((review_round + 1))
     done
+    announce_task "$doc"
     if [ "$review_round" -ge "$CLAUDE_BOX_REVIEW_ROUNDS" ]; then
       echo "  $CLAUDE_BOX_REVIEW_ROUNDS rounds of review-bot findings in this run — press Review again on the task"
       echo "  in the dashboard to keep going (CLAUDE_BOX_REVIEW_ROUNDS raises the budget)"

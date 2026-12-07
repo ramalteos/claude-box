@@ -35,6 +35,8 @@ case "$1 $2" in
       mergeable,baseRefName)             printf 'MERGEABLE main\n' ;;
       state,isDraft,headRefOid)          printf 'OPEN %s %s\n' "$draft" "$head" ;;
       state,mergeable,isDraft,headRefOid) printf 'OPEN MERGEABLE draft=false head=%s\n' "$head" ;;
+      title,baseRefName) printf '%s\t%s\n' "$(cat "$SANDBOX/pr-title" 2>/dev/null || echo 'Fix the thing')" \
+                           "$(cat "$SANDBOX/pr-base" 2>/dev/null || echo main)" ;;
       *) exit 1 ;;
     esac ;;
   "pr comment")
@@ -47,6 +49,7 @@ case "$1 $2" in
     if [ -f "$f" ]; then sed -E "s/\"isDraft\": ?(true|false)/\"isDraft\": $draft/" "$f"
     else printf '{"data":{"repository":{"pullRequest":{"headRefOid":"%s","state":"OPEN","isDraft":false,"reviewThreads":{"nodes":[]},"reviews":{"nodes":[]}}}}}\n' "$head"; fi ;;
   "pr checks")   printf 'pass\n' ;;
+  "pr list")     cat "$SANDBOX/base-pr" 2>/dev/null || true ;;
   "pr merge")    printf '%s\n' "$3" >> "$SANDBOX/merged.log" ;;
   "pr edit")     printf '%s\n' "${*:3}" >> "$SANDBOX/edits.log" ;;
   "label create") printf '%s %s\n' "$3" "$5" >> "$SANDBOX/labels.log" ;;
@@ -180,6 +183,7 @@ reset() {
          "$CLAUDE_BOX_STATE/harness"/*/review-limits "$CLAUDE_BOX_STATE/harness"/*/risk \
          "$CLAUDE_BOX_STATE/harness"/*/announced
   : > "$SANDBOX/comments.log"; : > "$SANDBOX/merged.log"; : > "$SANDBOX/claude-argv.log"
+  : > "$SANDBOX/claude-prompts.log"
 }
 
 export CLAUDE_BOX_SOURCE_ONLY=1
@@ -589,6 +593,7 @@ assert_eq "a tick asks again when the bot answered without approving and nothing
 cat > "$SANDBOX/claude" <<'FAKE'
 #!/usr/bin/env bash
 printf '%q ' "$@" >> "$SANDBOX/claude-argv.log"; printf '\n' >> "$SANDBOX/claude-argv.log"
+[ "$1" = -p ] && printf '%s\n' "$2" >> "$SANDBOX/claude-prompts.log"
 emit() { python3 - "$@" <<'PY'
 import json, os, sys
 kind = sys.argv[1]
@@ -666,5 +671,100 @@ ann ok "$EVIL"
 assert_eq "text with shell syntax is sent as it is" "$ANN_RC" "0"
 assert_fails "and runs nothing" test -e "$SANDBOX/pwned"
 assert_fails "not even in backticks" test -e "$SANDBOX/pwned2"
+
+
+# --- what is announced, and when ---------------------------------------------------
+setcfg 'c["slack"] = {"channel": "CD2J5C2Q6"}'
+S1="$T/s1.md"
+stask() {  # an in-review task qa approved at aaa, whose PR the bot approved at aaa
+  reset
+  rm -f "$SANDBOX/pr-title" "$SANDBOX/pr-base" "$SANDBOX/base-pr"
+  printf 'promote\n' > "$INSTANCE_STATE/autonomy"   # harness do stops at promotion when gated
+  cat > "$S1" <<EOF
+---
+type: Task
+x-workflow: in-review
+assignee: software-engineer
+target_repo: demo-repo
+description: Make it work.
+acceptance_criteria: [ "it works" ]
+open_questions: [ ]
+pr: [ "https://github.com/o/demo-repo/pull/1" ]
+qa: approved
+---
+
+# Notes
+EOF
+  mkdir -p "$(dirname "$(approval_path "$S1")")"; printf '%s\t%s\n' "$PR" aaa > "$(approval_path "$S1")"
+  gql 1 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+  printf '%s' "$LINE" > "$SANDBOX/ann-text"
+}
+limited() { mkdir -p "$INSTANCE_STATE/review-limits"; printf '2099-01-01T00:00:00Z\n' > "$INSTANCE_STATE/review-limits/alteos-dave-ai"; }
+prompts() { cat "$SANDBOX/claude-prompts.log" 2>/dev/null || true; }
+LIMITED="$LINE (alteos-dave-ai at its usage limit: qa agent review only)"
+
+stask; announce_task "$S1" >/dev/null 2>&1
+assert_eq "qa and the bot approved the head: the PR is announced" "$(calls)" "1"
+assert_contains "with the line" "$(prompts)" "$LINE"
+assert_contains "and the task says so" "$(cat "$S1")" "announced https://github.com/o/demo-repo/pull/1 in Slack"
+announce_task "$S1" >/dev/null 2>&1
+assert_eq "announced once" "$(calls)" "1"
+
+stask; gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+announce_task "$S1" >/dev/null 2>&1
+assert_eq "a bot that commented without approving holds it back" "$(calls)" "0"
+limited; printf '%s' "$LIMITED" > "$SANDBOX/ann-text"
+announce_task "$S1" >/dev/null 2>&1
+assert_contains "a bot at its usage limit does not, and the line says so" "$(prompts)" "$LIMITED"
+
+stask; printf 'bbb\n' > "$SANDBOX/gh-head"
+gql 1 bbb "R:alteos-dave-ai:APPROVED:bbb:2099-01-01T00:00:00Z:Reviewed at bbb: 0 bugs; 0 misaligned; 0 smells."
+announce_task "$S1" >/dev/null 2>&1
+assert_eq "a head qa did not approve is not announced" "$(calls)" "0"
+
+stask; GH_DRAFT=true announce_task "$S1" >/dev/null 2>&1
+assert_eq "a draft is not announced" "$(calls)" "0"
+
+stask
+python3 - "$S1" <<'PY'
+import sys
+p = sys.argv[1]
+t = open(p).read().replace('pr: [ "https://github.com/o/demo-repo/pull/1" ]',
+                           'pr: [ "https://github.com/o/demo-repo/pull/1", "https://github.com/o/demo-repo/pull/2" ]')
+open(p, "w").write(t)
+PY
+printf '%s\t%s\n' "https://github.com/o/demo-repo/pull/2" aaa >> "$(approval_path "$S1")"
+gql 2 aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+python3 - "$SANDBOX/gql-2.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["data"]["repository"]["pullRequest"]["state"] = "CLOSED"
+json.dump(d, open(sys.argv[1], "w"))
+PY
+announce_task "$S1" >/dev/null 2>&1
+assert_eq "a task with two PRs announces only the open one" "$(calls)" "1"
+assert_fails "and not the closed one" grep -q "pull/2" "$SANDBOX/claude-prompts.log"
+
+stask; printf 't0-branch' > "$SANDBOX/pr-base"; printf '6\n' > "$SANDBOX/base-pr"
+printf '%s' "Fix the thing — Make it work (on top of #6). [github.com/o/demo-repo/pull/1](https://github.com/o/demo-repo/pull/1)" > "$SANDBOX/ann-text"
+announce_task "$S1" >/dev/null 2>&1
+assert_contains "a stacked PR says what it sits on" "$(prompts)" "Make it work (on top of #6). ["
+
+stask; printf 'full\n' > "$INSTANCE_STATE/autonomy"
+announce_task "$S1" >/dev/null 2>&1
+assert_eq "full autonomy posts nothing: the host merges, nobody is asked to approve" "$(calls)" "0"
+stask; setcfg 'c.pop("slack", None)'
+announce_task "$S1" >/dev/null 2>&1
+assert_eq "no channel, no post" "$(calls)" "0"
+setcfg 'c["slack"] = {"channel": "CD2J5C2Q6"}'
+
+# harness do waits out a usage limit for hours; the team hears about the PR before that wait.
+stask; gql 1 aaa; limited; printf '%s' "$LIMITED" > "$SANDBOX/ann-text"
+CLAUDE_BOX_REVIEW_LIMIT_WAIT=2 "$CB" harness do "$INST" --task projects/demo/tasks/s1.md --review >/dev/null 2>&1
+assert_eq "harness do announces a PR whose bot is at its limit" "$(calls)" "1"
+assert_contains "before it waits" "$(prompts)" "$LIMITED"
+
+stask; "$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a tick announces a PR the reviewers are done with" "$(calls)" "1"
 
 summary
