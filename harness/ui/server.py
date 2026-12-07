@@ -966,6 +966,33 @@ def inflight_boxes() -> dict:
     return out
 
 
+def other_worker(task: dict) -> str:
+    """Who is working this task right now, in words, or "" when nobody is.
+
+    A `harness do` drives a task with no box up for most of a review: it waits on the bots and
+    on CI. Asking only about boxes started a second loop on a task a terminal run was driving,
+    so its claim (HARNESS_STATE/driving/<task key>: pid, start) is asked about first."""
+    key = task_key(task["path"])
+    owner = read_text(HARNESS_STATE / "driving" / key, 200).split()
+    if owner and owner[0].isdigit():
+        try:
+            command = subprocess.run(["ps", "-p", owner[0], "-o", "command="], capture_output=True,
+                                     text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            command = ""
+        # The pid alone is not enough: once that run is gone, anything can be given its number.
+        if "claude-box harness do" in command:
+            since = (time.strftime("%H:%M", time.localtime(int(owner[1])))
+                     if len(owner) > 1 and owner[1].isdigit() else "?")
+            return "`harness do%s` (pid %s, since %s) is already driving this task" % (
+                command.split("claude-box harness do", 1)[1], owner[0], since)
+    running = set(running_boxes())
+    for box in (inflight_boxes().get(key, ""), task.get("box") or ""):
+        if box and box in running:
+            return "box %s is already working this task" % box
+    return ""
+
+
 def annotate_next_action(task_list: list) -> None:
     """What has to happen next, and whether anything is actually happening.
 
@@ -1308,10 +1335,9 @@ def review_again(path: str) -> dict:
     running = REVIEW_RUNS.get(path)
     if running is not None and running.poll() is None:
         return {"ok": False, "output": "a review run for this task is already going"}
-    probe = [dict(task)]
-    annotate_next_action(probe)
-    if probe[0]["working"]:
-        return {"ok": False, "output": "a box is working this task — press it again once that box is done"}
+    who = other_worker(task)
+    if who:
+        return {"ok": False, "output": who + " — not starting a second run on it"}
     log = STATE / "logs" / ("review-again-%s-%s.log" % (SLUG, re.sub(r"[^A-Za-z0-9._-]", "_", path)))
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "ab") as out:

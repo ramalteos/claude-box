@@ -471,4 +471,50 @@ assert_eq "a box is the working one only for the task the host recorded it on" \
 assert_eq "and a box name with its project still names its role" \
   "$(printf '%s' "$working" | sed -n 2p)" "qa-reviewer lead-dev"
 
+# "Review again" on a task a terminal `harness do` was driving started a second loop: that run
+# was waiting on the review bots, so no box was up and the page saw nobody. It now says who
+# works the task, and starts nothing.
+again="$(python3 - "$REPO_DIR/harness/ui" <<'PY2'
+import hashlib, pathlib, subprocess, sys, tempfile, time, types
+sys.path.insert(0, sys.argv[1])
+import server
+inst = pathlib.Path(tempfile.mkdtemp())
+server.INSTANCE, server.HARNESS_STATE, server.STATE, server.SLUG = inst, inst / "state", inst / "cb", "x"
+path = "projects/p1/tasks/t5.md"
+key = "t5-" + hashlib.sha1(path.encode()).hexdigest()[:8]
+(inst / "state" / "driving").mkdir(parents=True)
+(inst / "state" / "inflight").mkdir(parents=True)
+server.task_by_key = lambda p: {"path": path, "id": "t5", "status": "in-review", "unanswered": [],
+                                "box": "", "prs": [{"url": "https://github.com/o/r/pull/1"}]}
+server.running_boxes = lambda: []
+driver = subprocess.Popen(["bash", "-c", 'exec -a "claude-box harness do --resume --project p1" sleep 30'])
+time.sleep(0.2)
+(inst / "state" / "driving" / key).write_text("%d %d\n" % (driver.pid, time.time()))
+started = []
+class Shim:
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+    @staticmethod
+    def Popen(*a, **k):
+        started.append(a)
+        return types.SimpleNamespace(poll=lambda: None)
+server.subprocess = Shim()
+held = server.review_again(path)
+driver.kill(); driver.wait()
+box = "claude-box-h-x-p1-qa-reviewer-t5"
+(inst / "state" / "inflight" / key).write_text(box + "\n")
+server.running_boxes = lambda: [box]
+boxed = server.review_again(path)
+server.running_boxes = lambda: []
+free = server.review_again(path)
+print(held["ok"], "pid %d" % driver.pid in held["output"], "harness do --resume --project p1" in held["output"])
+print(boxed["ok"], box in boxed["output"])
+print(free["ok"], len(started))
+PY2
+)"
+assert_eq "review again says which harness run already drives the task, and starts nothing" \
+  "$(printf '%s' "$again" | sed -n 1p)" "False True True"
+assert_eq "and which box already works it" "$(printf '%s' "$again" | sed -n 2p)" "False True"
+assert_eq "once nobody works it, it starts one run" "$(printf '%s' "$again" | sed -n 3p)" "True 1"
+
 summary

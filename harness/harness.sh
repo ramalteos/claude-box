@@ -583,6 +583,48 @@ task_key() {
   printf '%s-%s\n' "$id" "$(path_hash "$1")"
 }
 
+# --- one driver per task -------------------------------------------------------
+# A `harness do` drives a task for minutes to hours, most of it with no box up: it waits on the
+# review bots and on CI. The in-flight marker covers only a box, so the dashboard's "review
+# again" saw an idle task and started a second loop on the same pull request: two qa boxes on
+# one head, and next two lead-devs in one worktree. A claim covers the whole drive.
+TASK_CLAIM="" WHO_ELSE=""
+task_other_worker() {  # <task path> — prints who else works it right now; 1 when nobody does
+  local key pid since cmd
+  key="$(task_key "$1")"
+  pid="$(awk '{print $1; exit}' "$INSTANCE_STATE/driving/$key" 2>/dev/null || true)"
+  if [ -n "$pid" ] && [ "$pid" != "$$" ]; then
+    # The pid alone is not enough: once that run is gone, anything can be given its number.
+    cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+    case "$cmd" in
+      (*"claude-box harness do"*)
+        since="$(awk '{print $2; exit}' "$INSTANCE_STATE/driving/$key" 2>/dev/null || true)"
+        printf '`harness do%s` (pid %s, since %s) is already driving it\n' "${cmd#*claude-box harness do}" \
+          "$pid" "$(date -r "${since:-0}" +%H:%M 2>/dev/null || echo '?')"
+        return 0 ;;
+    esac
+  fi
+  if [ -f "$INSTANCE_STATE/inflight/$key" ] && marker_live "$INSTANCE_STATE/inflight/$key"; then
+    printf 'box %s is already working it\n' "$(cat "$INSTANCE_STATE/inflight/$key")"
+    return 0
+  fi
+  return 1
+}
+task_claim() {  # <task path> — 0 once this process drives it; 1 with WHO_ELSE saying who does
+  local file="$INSTANCE_STATE/driving/$(task_key "$1")" stamp
+  task_unclaim
+  WHO_ELSE="$(task_other_worker "$1")" && return 1
+  mkdir -p "$INSTANCE_STATE/driving"
+  stamp="$$ $(date +%s)"
+  # noclobber makes the create atomic: of two runs starting together, one gets it.
+  if ! ( set -C; printf '%s\n' "$stamp" > "$file" ) 2>/dev/null; then
+    WHO_ELSE="$(task_other_worker "$1")" && return 1
+    printf '%s\n' "$stamp" > "$file"
+  fi
+  TASK_CLAIM="$file"
+}
+task_unclaim() { [ -n "$TASK_CLAIM" ] && rm -f "$TASK_CLAIM"; TASK_CLAIM=""; }
+
 # Validate one intent: returns 0 when it may be dispatched, otherwise sets
 # I_REJECT_REASON and returns 1. The parsed fields land in the I_* globals, which
 # is why this must NOT be called in a command substitution — a subshell would
@@ -4196,6 +4238,9 @@ cmd_harness_do() {
   # 4. Implement, then review, per task.
   local failures=0 findings
   findings="$(mktemp)"
+  # Given back however the run ends. A run killed outright leaves it, and the next run finds
+  # that pid gone and takes it.
+  trap 'task_unclaim' EXIT
   while IFS= read -r t; do
     [ -n "$t" ] || continue
     local doc="$INSTANCE/$t" role trepo round=1 st0
@@ -4208,6 +4253,10 @@ cmd_harness_do() {
         [ "$resume" = 1 ] || { echo "  skipping $t (status $st0)"; continue; } ;;
       (*) echo "  skipping $t (status $st0)"; continue ;;
     esac
+    if ! task_claim "$t"; then
+      echo "  skipping $t — $WHO_ELSE"
+      continue
+    fi
     role="$(task_field "$doc" assignee)"
     case "$role" in ''|'~') role=lead-dev ;; esac
     role_is_known "$role" || role=lead-dev
@@ -4424,6 +4473,7 @@ request, and do not restate the task." || true
       *)    echo "  · $t is $final"; failures=$((failures + 1)) ;;
     esac
   done <<< "$created"
+  task_unclaim
 
   # A run with no summary is a "?" row on the dashboard, which is worse than a zero.
   local worked=0 done_n=0 blocked_n=0

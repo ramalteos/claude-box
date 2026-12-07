@@ -604,4 +604,62 @@ assert_contains "an approved task is not re-reviewed" "$out" "qa already approve
 assert_fails "and no qa box is spent on it" \
   grep -q -- '-qa-reviewer-a2' "$CLAUDE_BOX_FAKE_STATE/argv.log"
 
+# --- one driver per task -----------------------------------------------------------
+# The dashboard's "review again" started a second `harness do` on a task the terminal run was
+# already driving. That run was waiting on the review bots with no box up, so nothing looked
+# busy: two qa boxes reviewed one head, and two lead-devs would have shared one worktree.
+# A run says who already works a task and leaves it alone.
+rm -f "$TASK_DIR"/*.md
+cat > "$TASK_DIR/d1.md" <<'EOF'
+---
+type: Task
+x-workflow: in-review
+assignee: lead-dev
+target_repo: demo-repo
+acceptance_criteria: [ "x" ]
+open_questions: [ ]
+pr: [ "https://github.com/o/demo-repo/pull/7" ]
+---
+EOF
+ISTATE="$(bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set +e; resolve_instance "$2" >/dev/null 2>&1
+  printf "%s" "$INSTANCE_STATE"' _ "$CB" "$INST")"
+DKEY="$(bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set +e; task_key projects/auto/tasks/d1.md' _ "$CB")"
+mkdir -p "$ISTATE/driving" "$ISTATE/inflight"
+do_d1() { : > "$CLAUDE_BOX_FAKE_STATE/argv.log"
+  CLAUDE_BOX_ROLE_TIMEOUT=25 "$CB" harness do "$INST" --task projects/auto/tasks/d1.md --review 2>&1; }
+
+bash -c 'exec -a "claude-box harness do --resume --project auto" sleep 60' & other=$!
+sleep 0.2
+printf '%s %s\n' "$other" "$(date +%s)" > "$ISTATE/driving/$DKEY"
+out="$(do_d1)"
+assert_contains "a run says another harness do already drives the task" "$out" "pid $other"
+assert_contains "and which run that is" "$out" "harness do --resume --project auto"
+assert_fails "and starts no box on it" grep -q -- '-d1' "$CLAUDE_BOX_FAKE_STATE/argv.log"
+assert_eq "the other run keeps its claim" "$(awk '{print $1}' "$ISTATE/driving/$DKEY")" "$other"
+kill "$other"; wait "$other" 2>/dev/null
+
+# A box some other driver started (a tick's dispatch) is someone working it too.
+printf '%s\n' claude-box-h-other-qa-reviewer-d1 > "$ISTATE/inflight/$DKEY"
+cp "$CLAUDE_BOX_FAKE_STATE/running" "$SANDBOX/running.before" 2>/dev/null || : > "$SANDBOX/running.before"
+printf '%s\n' claude-box-h-other-qa-reviewer-d1 >> "$CLAUDE_BOX_FAKE_STATE/running"
+out="$(do_d1)"
+assert_contains "a run says which box already works the task" "$out" "claude-box-h-other-qa-reviewer-d1"
+assert_fails "and starts no second box" grep -q -- '-qa-reviewer-d1' "$CLAUDE_BOX_FAKE_STATE/argv.log"
+mv "$SANDBOX/running.before" "$CLAUDE_BOX_FAKE_STATE/running"
+rm -f "$ISTATE/inflight/$DKEY"
+
+# A claim whose run is gone is taken over, and given back when the run ends.
+out="$(do_d1)"
+assert_contains "a claim left by a run that is gone is taken over" \
+  "$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")" "-qa-reviewer-d1"
+assert_fails "and the claim is given back when the run ends" test -e "$ISTATE/driving/$DKEY"
+
+# So is one whose pid now belongs to something that is not a harness at all.
+sleep 60 & plain=$!
+printf '%s %s\n' "$plain" "$(date +%s)" > "$ISTATE/driving/$DKEY"
+out="$(do_d1)"
+assert_contains "a claim whose pid is no harness is taken over" \
+  "$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")" "-qa-reviewer-d1"
+kill "$plain"; wait "$plain" 2>/dev/null
+
 summary
