@@ -3877,6 +3877,8 @@ fm_list_items() {  # <doc> <key> — one item per line; a scalar value prints as
 }
 
 fm_list_count() { fm_list_items "$1" "$2" | grep -c . || true; }
+# Open questions nobody has answered yet: an answer is appended as " --- <answer>".
+unanswered_count() { fm_list_items "$1" open_questions | grep -v -c -e ' --- ' -e '^$' || true; }
 
 # What a PR's checks prove: green | failed | pending | skipped | none. Read from gh's own
 # bucket for each check (pass, fail, pending, skipping, cancel), not from a list of raw states:
@@ -4208,6 +4210,16 @@ $(review_message "$findings" "$role")"
     while [ "$round" -le "$rounds" ] && [ "$review_round" -lt "$CLAUDE_BOX_REVIEW_ROUNDS" ]; do
       local st; st="$(task_status "$doc")"
       [ "$st" = in-review ] || break
+      # A question put to you is not work lead-dev can do, and reviewing the same pull request
+      # again only repeats it: one PR collected nine identical rounds, qa and lead-dev handing an
+      # unanswered question back and forth. Nothing is reviewed until you answer; the next
+      # `do --resume` folds your answer in and reviews then.
+      local asked; asked="$(unanswered_count "$doc")"
+      if [ "$asked" -gt 0 ]; then
+        echo "  waiting on your answer to $asked open question(s) on $(basename "$t") — no review until then"
+        echo "    claude-box harness answer $INSTANCE   then   claude-box harness do --resume"
+        break
+      fi
       # An approved verdict is a decision, not a cache to refill. Re-reviewing an approved PR
       # on every resume spent two boxes per task and, once, talked itself out of its own
       # approval — t2 went from approved back to changes-requested with nothing new in the
@@ -4227,12 +4239,18 @@ $(review_message "$findings" "$role")"
         esac
       fi
       if [ "$need_qa" = 1 ]; then
-      echo "── reviewing $(basename "$t") (round $round) ───────────"
+      # The round a comment carries is the task's, kept by the host across runs: counting earlier
+      # comments made a hop between qa and lead-dev look like real rounds.
+      local rr; rr="$(task_field "$doc" review_round)"
+      case "$rr" in (''|*[!0-9]*) rr=0 ;; esac
+      rr=$((rr + 1))
+      set_task_field "$doc" review_round "$rr"
+      echo "── reviewing $(basename "$t") (round $rr) ───────────"
       # Cleared first, so a box that dies before it writes anything leaves no verdict rather than
       # last round's — which sent the implementer back to findings it had already fixed.
       local qa_before; qa_before="$(task_field "$doc" qa)"
       set_task_field "$doc" qa ""
-      run_role_sync qa-reviewer "$t" "$trepo" "Review the open pull request on this task against its acceptance criteria. Set the qa: field." || true
+      run_role_sync qa-reviewer "$t" "$trepo" "Review the open pull request on this task against its acceptance criteria. Set the qa: field. This is review round $rr: a comment with problems is titled **Changes requested** (round $rr)." || true
       local qa; qa="$(task_field "$doc" qa)"
       # No verdict is a review that did not happen (an expired session, a stall, a timeout), not
       # a finding: sending the implementer back would spend a round on nothing.

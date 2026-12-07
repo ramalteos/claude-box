@@ -36,9 +36,12 @@ mkdir -p "$TASK_DIR"
 cat > "$SANDBOX/hook.sh" <<'HOOKEOF'
 #!/usr/bin/env bash
 name="$1"; T="$TASK_DIR/t1.md"
-write() { cat > "$T" <<EOF
+[ -f "$SANDBOX/qa-asked" ] && OPEN_Q='[ "Q1 (qa): criteria 6-7 contradict criterion 1; accept or reword them?" ]'
+write() { rr="$(awk -F': *' '/^review_round:/{print $2;exit}' "$T" 2>/dev/null)"
+cat > "$T" <<EOF
 ---
 type: Task
+review_round: ${rr:-0}
 x-workflow: $1
 assignee: lead-dev
 target_repo: demo-repo
@@ -53,7 +56,11 @@ case "$name" in
   *-pm-new*)      write draft "" "" ;;
   *lead-dev*)     if [ -f "$SANDBOX/second-round" ]; then write in-review '"https://github.com/o/demo-repo/pull/7"' ""
                   else write in-review '"https://github.com/o/demo-repo/pull/7"' ""; fi ;;
-  *qa-reviewer*)  if [ -f "$SANDBOX/reject-once" ] && [ ! -f "$SANDBOX/second-round" ]; then
+  *qa-reviewer*)  if [ -f "$SANDBOX/qa-asks" ]; then
+                    : > "$SANDBOX/qa-asked"
+                    OPEN_Q='[ "Q1 (qa): criteria 6-7 contradict criterion 1; accept or reword them?" ]'
+                    write in-review '"https://github.com/o/demo-repo/pull/7"' changes-requested
+                  elif [ -f "$SANDBOX/reject-once" ] && [ ! -f "$SANDBOX/second-round" ]; then
                     : > "$SANDBOX/second-round"
                     write in-progress '"https://github.com/o/demo-repo/pull/7"' changes-requested
                   else
@@ -89,6 +96,27 @@ devs="$(grep -c -- '-lead-dev-t1' "$CLAUDE_BOX_FAKE_STATE/argv.log" || true)"
 if [ "$devs" -ge 2 ]; then ok "changes-requested sends it back to the implementer"; else fail "changes-requested sends it back to the implementer" "implementer ran $devs time(s)"; fi
 assert_contains "the rejection is reported" "$out" "sending it back"
 rm -f "$SANDBOX/reject-once" "$SANDBOX/second-round"
+
+# --- a question qa puts to you ends the review rounds until you answer ----------
+# qa's only blocker was a question for the human; lead-dev had nothing to change, and the same
+# head was reviewed and commented on nine times. One send-back still lets lead-dev fix whatever
+# else qa found; after that nothing is reviewed again until the question is answered.
+boxes() { grep -cE -- "^claude-box-h-[^/]*-$1-t1(-[0-9]+)?\$" "$CLAUDE_BOX_FAKE_STATE/argv.log" || true; }
+rm -f "$TASK_DIR"/*.md "$SANDBOX/second-round" "$SANDBOX/qa-asked"; : > "$CLAUDE_BOX_FAKE_STATE/argv.log"
+: > "$SANDBOX/qa-asks"
+out="$("$CB" harness do "$INST" "make it work" --repo demo-repo --max-rounds 5 2>&1)"
+reviews="$(boxes qa-reviewer)"
+devs="$(boxes lead-dev)"
+assert_eq "a question from qa is reviewed once, not once per round" "$reviews" "1"
+assert_eq "and lead-dev gets one send-back for the rest of the findings" "$devs" "2"
+assert_contains "the run says it waits on your answer" "$out" "waiting on your answer"
+assert_contains "and how to give it" "$out" "harness answer"
+assert_eq "the task keeps its own review round" "$(python3 "$REPO_DIR/harness/okf.py" get "$TASK_DIR/t1.md" review_round)" "1"
+assert_contains "and qa is told which round it is" "$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")" "(round 1)"
+out="$("$CB" harness do "$INST" --resume --max-rounds 5 2>&1)"
+reviews="$(boxes qa-reviewer)"
+assert_eq "a resume with the question still open does not review again" "$reviews" "1"
+rm -f "$SANDBOX/qa-asks" "$SANDBOX/qa-asked"
 
 # --- an open question stops the pipeline: nothing downstream can answer it -----
 rm -f "$TASK_DIR"/*.md; : > "$CLAUDE_BOX_FAKE_STATE/argv.log"

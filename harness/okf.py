@@ -637,7 +637,7 @@ def normalise(path: str) -> tuple:
 
 
 # Host bookkeeping, not content: a change to these alone does not move `generated.at` (OKF §5.2).
-BOOKKEEPING = ("box", "started_at", "generated", "attempts", "status")
+BOOKKEEPING = ("box", "started_at", "generated", "attempts", "status", "review_round")
 
 
 def content_hash(path: str) -> str:

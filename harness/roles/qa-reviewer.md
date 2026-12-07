@@ -60,7 +60,8 @@ Then open a PR and report, exactly as an implementing role would.
    document gets a `# Review` section with the findings and, this part being machine-read, the
    `qa:` frontmatter field. The pull request gets a new comment every round (`gh pr comment`,
    never `gh pr review`), in the shapes your standards give: **Changes requested (round N)**
-   for a round with problems, **Verified** as the final verdict. Never edit an earlier comment.
+   for a round with problems (N is the round your instructions give; never count earlier comments),
+   **Verified** as the final verdict. Never edit an earlier comment.
 
    - **Approve** — every criterion met with evidence. Say what you verified and how.
      Set `qa: approved` and post the final verdict: a new **Verified** comment naming what
