@@ -529,6 +529,8 @@ assert_eq "a run that leaves a follow-up untaken ends with one project-manager b
 assert_contains "which is given the entry" "$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")" "Guard the retry sweep"
 assert_contains "and the entry is marked" "$(grep -E '^follow_ups:' "$TASK_DIR/f1.md")" " --- drafted"
 assert_contains "a task it drafts stays a draft" "$(grep -E '^x-workflow:' "$TASK_DIR/f9.md")" "draft"
+assert_contains "and the host marks it a follow-up of its source" \
+  "$(grep -E '^follow_up_of:' "$TASK_DIR/f9.md")" "/projects/auto/tasks/f1.md"
 : > "$CLAUDE_BOX_FAKE_STATE/argv.log"
 CLAUDE_BOX_FAKE_HOOK="$SANDBOX/follow-hook.sh" TASK_DIR="$TASK_DIR" "$CB" harness do "$INST" --resume >/dev/null 2>&1
 assert_fails "with every follow-up taken, no box is spent on them" \

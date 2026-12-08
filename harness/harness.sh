@@ -2319,19 +2319,27 @@ WARN2
 # guard stays on for everyone, so a role that writes `ready` is still caught and logged
 # even while the host is promoting freely.
 autonomy_promote() {
-  local mode="$1" f promoted=0 status
+  local mode="$1" f status cap follow=0 held=0
   case "$mode" in promote|full) ;; *) return 0 ;; esac
-  find "$INSTANCE/projects" -type f -name '*.md' 2>/dev/null | sort | while IFS= read -r f; do
+  # A review can leave a dozen follow-ups, each a full build, most of them optional: only a
+  # few are promoted per run, the rest wait for the next one (or for you).
+  cap="$(cfg followUpsPerRun 2)"; case "$cap" in (''|*[!0-9]*) cap=2 ;; esac
+  while IFS= read -r f; do
     status="$(task_status "$f")"
     [ "$status" = draft ] || continue
     grep -q '^type: *Task' "$f" || continue
     # Refined means: testable criteria present, and nothing waiting on a human.
     [ "$(fm_list_count "$f" acceptance_criteria)" -gt 0 ] || continue
     [ "$(fm_list_count "$f" open_questions)" -eq 0 ] || continue
+    if [ -n "$(task_field "$f" follow_up_of)" ]; then
+      if [ "$follow" -ge "$cap" ]; then held=$((held + 1)); continue; fi
+      follow=$((follow + 1))
+    fi
     set_workflow "$f" ready
     note "autonomy($mode): promoted ${f#"$INSTANCE"/}"
     printf '%s\tpromoted by host\n' "${f#"$INSTANCE"/}" >> "$TICK_DIR/autonomy.tsv"
-  done
+  done < <(find "$INSTANCE/projects" -type f -name '*.md' 2>/dev/null | sort)
+  [ "$held" -eq 0 ] || note "autonomy($mode): $held follow-up draft(s) left for a later run — at most $cap promoted per run (followUpsPerRun in instance.config.json)"
   return 0
 }
 
@@ -2890,6 +2898,22 @@ Collect each entry that has no ' --- ' yet, as your procedure's step 4c says: dr
     note "  ${f#"$INSTANCE"/} was created as $st — set to draft: promotion is yours"
   done < <(status_snapshot)
   revert_promotions "$before" <(status_snapshot) project-manager
+  # A drafted follow-up says where it came from, so autonomy can pace it: from the entry's own
+  # ` --- drafted <path>` mark, and any other task this box created counts as one too.
+  local src drafted
+  while IFS= read -r src; do
+    [ -n "$src" ] || continue
+    while IFS= read -r drafted; do
+      [ -f "$INSTANCE/${drafted#/}" ] && [ -z "$(task_field "$INSTANCE/${drafted#/}" follow_up_of)" ] || continue
+      set_task_field "$INSTANCE/${drafted#/}" follow_up_of "/$src"
+    done < <(fm_list_items "$INSTANCE/$src" follow_ups | sed -n 's/.* --- drafted \(\/projects\/[^ ]*\.md\).*/\1/p')
+  done <<< "$1"
+  while IFS=$'\t' read -r f st; do
+    [ -n "$f" ] || continue
+    awk -F'\t' -v k="$f" '$1 == k { found = 1 } END { exit !found }' "$before" && continue
+    case "$f" in (*/tasks/*) ;; (*) continue ;; esac
+    [ -n "$(task_field "$f" follow_up_of)" ] || set_task_field "$f" follow_up_of '"(unmarked)"'
+  done < <(status_snapshot)
   rm -f "$before" "$verdicts"
   local why; why="$(box_failure_reason "$log" "$(cat "$INSTANCE_STATE/exits/$name" 2>/dev/null || true)")"
   if [ -n "$why" ]; then

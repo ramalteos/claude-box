@@ -103,6 +103,8 @@ acceptance_criteria: [ "<testable outcome>", ... ]
 open_questions: [ "Q1: <question that blocks this>", ... ]
 follow_ups: [ "<work found outside this task: what, file:line, why>", ... ]
                                 # any role adds; the project-manager appends ` --- <what it did>`
+follow_up_of:                   # on a task drafted from a follow-up: the source task's path.
+                                # Autonomy promotes at most `followUpsPerRun` of these per run
 pr: [ ]                         # PR URL(s), set by the implementing role
 qa:                             # approved | changes-requested
                                 # set ONLY by qa-reviewer
@@ -153,8 +155,9 @@ already covers that ground, or skips it, and marks the entry:
 follow_ups: [ "Guard the retry sweep (sync.ts:12): it can overwrite a newer update --- drafted /projects/p/tasks/t7.md" ]
 ```
 
-The entries stay, as the record of where each one went. A drafted follow-up is a draft like
-any other: it waits for your promotion.
+The entries stay, as the record of where each one went. A drafted follow-up carries
+`follow_up_of: <source task path>`. Under autonomy `promote` or `full` the host promotes at most
+`followUpsPerRun` of them per run (default 2); the rest wait for a later run, or for you.
 
 ## Task lifecycle
 

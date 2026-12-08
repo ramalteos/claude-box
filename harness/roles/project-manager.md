@@ -191,9 +191,11 @@ the same role expecting a different result.
 Every task's `follow_ups` list holds work its roles found outside it. For each entry without
 ` --- ` (in any task that is not cancelled, done ones included):
 
-- **Draft a task** in the same project when nothing covers it: `x-workflow: draft`, the entry's
-  what/where/why in `# Context` with a link back to the source task, `depends_on` the source
-  task when the work needs its unmerged code, criteria filled as in step 2.
+- **Draft a task** in the same project when nothing covers it: `x-workflow: draft`,
+  `follow_up_of: /projects/<slug>/tasks/<source id>.md`, the entry's what/where/why in
+  `# Context`, `depends_on` the source task when the work needs its unmerged code, criteria
+  filled as in step 2. The host promotes only a few follow-ups per run, so a draft that is
+  not worth building is better skipped than drafted.
 - **Add it to a task** that already covers that ground and has not started (`draft` or
   `ready`): put it in that task's `# Context` or criteria.
 - **Skip it** when it is already done on the default branch, a duplicate of another entry,

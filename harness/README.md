@@ -111,7 +111,12 @@ project-manager drafts the documents
       ↳ changes requested? back to the implementer, up to --max-rounds (default 10, CLAUDE_BOX_QA_ROUNDS)
       ↳ qa blocked it, with a reason?  the run stops there: the block is not sent back
   → wait for CI, then the host merges                 (autonomy: full)
+  → the project-manager drafts the follow-ups the roles listed (one box, only when any wait)
 ```
+
+A drafted follow-up carries `follow_up_of: <source task>`. Autonomy promotes at most
+`followUpsPerRun` of them per run (`instance.config.json`, default 2); the rest wait for a
+later run, or for you. Other drafts are not held back by them.
 
 It stops where a human is genuinely required:
 

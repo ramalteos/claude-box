@@ -53,6 +53,28 @@ assert_eq "a draft with no criteria is left alone" "$(task_status "$INST/project
 assert_eq "a draft with an open question is left alone" "$(task_status "$INST/projects/demo/tasks/blocked.md")" "draft"
 assert_contains "the promotion is recorded" "$(cat "$TICK_DIR/autonomy.tsv")" "promoted by host"
 
+# Follow-ups a project-manager drafted are promoted too, but a few per run: a review can
+# leave a dozen, each a full build, and most are "in a follow-up if you prefer".
+for n in 1 2 3; do
+  mk "fu$n" '[ "guarded" ]' '[ ]'
+  sed -i.bak 's|^type: Task|type: Task\
+follow_up_of: /projects/demo/tasks/refined.md|' "$INST/projects/demo/tasks/fu$n.md"
+  rm -f "$INST/projects/demo/tasks/fu$n.md.bak"
+done
+mk plain '[ "returns 200" ]' '[ ]'
+out="$(autonomy_promote promote 2>&1)"
+fu="$(for n in 1 2 3; do task_status "$INST/projects/demo/tasks/fu$n.md"; done | sort | uniq -c | tr -s ' ' | paste -s -d, -)"
+assert_eq "at most two follow-ups are promoted in a run" "$fu" " 1 draft, 2 ready"
+assert_eq "an ordinary draft is not held back by them" "$(task_status "$INST/projects/demo/tasks/plain.md")" "ready"
+assert_contains "the held follow-up is reported" "$out" "followUpsPerRun"
+python3 - "$INST/instance.config.json" <<'PY_CFG'
+import json, sys
+c = json.load(open(sys.argv[1])); c["followUpsPerRun"] = 0
+json.dump(c, open(sys.argv[1], "w"), indent=2)
+PY_CFG
+autonomy_promote promote >/dev/null 2>&1
+assert_eq "followUpsPerRun 0 promotes none" "$(for n in 1 2 3; do task_status "$INST/projects/demo/tasks/fu$n.md"; done | grep -c draft)" "1"
+
 # --- merge gates --------------------------------------------------------------
 # A stub gh, so the gates are tested without touching a real repository.
 FAKE_GH="$SANDBOX/gh"
