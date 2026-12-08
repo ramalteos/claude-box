@@ -175,7 +175,7 @@ claude-box headless <repo> --worktree t1 --remove      # drop the tree, keep the
   lines. `base=` stays the original branch point even after the repo's HEAD moves.
 - Prompts come from files read on the host, so there is nothing to quote. The box runs
   `claude --permission-mode bypassPermissions --output-format stream-json --verbose`
-  with `IS_SANDBOX=1`, exactly like a `run` box.
+  with `IS_SANDBOX=1` and `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, exactly like a `run` box.
 
 ## Parallel fan-out (`run`)
 
@@ -200,6 +200,8 @@ headless box, and the sandbox is what makes that acceptable.
   (`-y` skips the prompt).
 - Claude Code refuses `bypassPermissions` as root, which the box always is, so headless
   boxes get `IS_SANDBOX=1`. Interactive boxes do not; they have a human.
+- Headless boxes also get `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`. A headless box ends when
+  its turn does, so work left to a background task never comes back.
 - Claude Code is refreshed once per run, before the boxes start; N simultaneous installs
   into one bind-mounted pnpm dir would be a race.
 - `CLAUDE_BOX_RUN_ARGS="…"` adds flags to every box.

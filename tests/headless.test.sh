@@ -35,6 +35,7 @@ argv="$(cat "$ARGV")"
 assert_contains "runs claude headless"             "$argv" "bypassPermissions"
 assert_contains "streams json so the log is live"  "$argv" "stream-json"
 assert_contains "bypass as root needs IS_SANDBOX"  "$argv" "IS_SANDBOX=1"
+assert_contains "no background tasks: the turn ends the box" "$argv" "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"
 assert_contains "system prompt file is read in"    "$argv" "PERSONA-MARKER-coder"
 assert_contains "prompt file is read in, whole"    "$argv" $'do the thing\nsecond line'
 assert_contains "model is forwarded"               "$argv" $'--model\nopus'

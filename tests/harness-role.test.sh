@@ -64,6 +64,10 @@ assert_contains "persona comes from the instance's own role file" "$argv" "PERSO
 assert_contains "overlay is appended after the persona"           "$argv" "Executor rules (claude-box harness)"
 assert_contains "memory is injected"                              "$argv" "GLOBAL-RULE: prefer small diffs."
 assert_contains "headless boxes get IS_SANDBOX (root needs it)"    "$argv" "IS_SANDBOX=1"
+# Ending its turn ends a headless box: a reviewer that left CI to a background watcher and
+# said it would write the verdict "when that run finishes" exited with no verdict at all.
+assert_contains "role boxes cannot leave work to a background task" \
+  "$argv" "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"
 assert_contains "permission mode is bypass"                        "$argv" "bypassPermissions"
 assert_contains "the root is mounted with \$HOME-relative parity"  "$argv" "$CLAUDE_BOX_ROOT:/root/root"
 assert_contains "the mount path is exported for the entrypoint"    "$argv" "CLAUDE_BOX_MOUNT=/root/root"

@@ -468,6 +468,10 @@ resolve_config_mount() {
 RUN_ARGS=()
 # Extra engine flags a caller wants on top (see cmd_run's IS_SANDBOX note).
 EXTRA_RUN_ARGS=()
+# Every headless box gets these. IS_SANDBOX: bypassPermissions as root needs it. No background
+# tasks: a headless box ends when its turn does, so a reviewer that left CI to a background
+# watcher and said it would write the verdict "when that run finishes" exited with none.
+HEADLESS_RUN_ARGS=(-e IS_SANDBOX=1 -e CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1)
 
 build_run_args() {
   local name="$1" cfg_mode="$2"
@@ -779,7 +783,7 @@ cmd_run() {
   # root — which the box always is — unless IS_SANDBOX=1 says the containment is
   # already there. Set it only for these headless boxes: an interactive box has a
   # human who can answer a prompt, so it keeps the ordinary auto-mode behaviour.
-  EXTRA_RUN_ARGS=(-e IS_SANDBOX=1)
+  EXTRA_RUN_ARGS=("${HEADLESS_RUN_ARGS[@]}")
 
   note "launching $n box(es) at $CLAUDE_BOX_MEM / $CLAUDE_BOX_CPUS CPUs each"
   printf '%-32s %-28s %s\n' BOX BRANCH LOG
@@ -913,7 +917,7 @@ cmd_headless() {
   claude_args+=(-p "$(cat "$prompt_file")")
   # bypassPermissions as root — every box is root — needs IS_SANDBOX to say the
   # containment is already there. Same as `run` and `role`.
-  EXTRA_RUN_ARGS=(-e IS_SANDBOX=1)
+  EXTRA_RUN_ARGS=("${HEADLESS_RUN_ARGS[@]}")
   run_box_fg "$name" isolated "${claude_args[@]}"
 }
 
