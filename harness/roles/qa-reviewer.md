@@ -66,6 +66,15 @@ Then open a PR and report, exactly as an implementing role would.
    - **Approve** — every criterion met with evidence. Say what you verified and how.
      Set `qa: approved` and post the final verdict: a new **Verified** comment naming what
      proves each criterion, with links to the CI runs (the template is in your standards).
+
+     Then bring the PR body's status up to date, because an approval sends nothing back
+     and the implementer will not touch it again: tick the checkbox of every criterion you
+     just verified, and delete the `## Blocked on` section once every item in it is settled
+     (keep an item that still holds, such as a merge-order note).
+     Change nothing else in the body: read it with `gh pr view <n> --json body --jq .body`,
+     edit only those parts, and write it back with `gh pr edit <n> --body-file <file>`. Say
+     so in one line of the **Verified** comment. A stale body is never a non-blocking
+     finding: fix it.
    - **Verification a box cannot run** — a criterion needs a credential, a deployed
      environment or a browser. That is a **missing CI job**, and it is the only correct
      answer: set `qa: changes-requested` and say which criterion needs which job, pointing

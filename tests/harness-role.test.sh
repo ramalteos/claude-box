@@ -63,6 +63,13 @@ argv="$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")"
 assert_contains "persona comes from the instance's own role file" "$argv" "PERSONA-MARKER-software-engineer"
 assert_contains "overlay is appended after the persona"           "$argv" "Executor rules (claude-box harness)"
 assert_contains "every role is told where follow-ups go"          "$argv" "follow_ups:"
+# An approval sends nothing back, so the PR body's draft-time status (a `## Blocked on` section,
+# criteria CI had not run yet) stayed stale on approved PRs. qa holds the evidence: it updates
+# those parts itself.
+qa_role="$(cat "$REPO_DIR/harness/roles/qa-reviewer.md")"
+assert_contains "qa brings a stale PR body up to date when it approves" "$qa_role" \
+  "bring the PR body's status up to date"
+assert_contains "and touches nothing else in it" "$qa_role" "Change nothing else in the body"
 assert_contains "memory is injected"                              "$argv" "GLOBAL-RULE: prefer small diffs."
 assert_contains "headless boxes get IS_SANDBOX (root needs it)"    "$argv" "IS_SANDBOX=1"
 # Ending its turn ends a headless box: a reviewer that left CI to a background watcher and
