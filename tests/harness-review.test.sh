@@ -262,6 +262,14 @@ gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 
           "C:me:2026-01-02T00:00:00Z:@alteos-dave-ai review"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "asking the bot again is not an answer" "$rc" "0"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells. - ANSWERED-BODY" \
+          "C:me:2026-01-02T00:00:00Z:**Verified**: all criteria met. — me-qa <!-- claude-box:agent -->"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a qa verdict after a review body does not answer it" "$rc" "0"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells. - ANSWERED-BODY" \
+          "C:me:2026-01-02T00:00:00Z:Left as is, the owner decided."
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "the owner's unsigned comment after a review body answers it" "$rc" "1"
 
 msg="$(review_message "$SANDBOX/f.txt")"
 assert_contains "the implementer is told to sign every reply" "$msg" "<!-- claude-box:agent -->"

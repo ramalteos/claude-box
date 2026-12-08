@@ -1184,9 +1184,12 @@ for t in (pr.get("reviewThreads") or {}).get("nodes") or []:
     else:
         record("finding", "thread " + (t.get("id") or "?"), first.get("url"), where, login(first),
                clean(first.get("body")))
-# A review body is answered by a PR comment from our login after it; asking a bot is no answer.
+# A review body is answered by a PR comment from our login after it. Asking a bot is no answer,
+# and neither is a qa verdict: qa checks the work, it does not take up a reviewer's points.
+qa_sign = "— %s-qa %s" % (me, sign)
 ours = [c.get("createdAt") or "" for c in (pr.get("comments") or {}).get("nodes") or []
-        if login(c) == me and not re.match(r"^\s*@[A-Za-z0-9-]+ review\s*$", c.get("body") or "")]
+        if login(c) == me and qa_sign not in (c.get("body") or "")
+        and not re.match(r"^\s*@[A-Za-z0-9-]+ review\s*$", c.get("body") or "")]
 for r in on_head:
     if login(r) == me:
         continue
