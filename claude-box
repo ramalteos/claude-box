@@ -23,7 +23,8 @@
 #                                                     README "Harness")
 #
 # ENGINE: Docker and Apple `container` are both supported and auto-detected,
-# Docker first. Force one with CLAUDE_BOX_ENGINE=docker|container. The two CLIs
+# Apple `container` first, Docker as fallback. Force one with
+# CLAUDE_BOX_ENGINE=docker|container. The two CLIs
 # are close but not compatible — `-c` means --cpus on Apple `container` and
 # --cpu-shares on Docker, and Docker Desktop cannot bind-mount the host's SSH
 # agent socket directly (it exposes it at a fixed magic path instead) — so every
@@ -99,9 +100,9 @@ detect_engine() {
       [ -x "$ENGINE_BIN" ] || die "fake engine not executable: $ENGINE_BIN"
       ;;
     auto)
-      if command -v docker >/dev/null 2>&1; then ENGINE=docker
-      elif command -v container >/dev/null 2>&1; then ENGINE=container
-      else die "no container engine found — install Docker or the Apple 'container' CLI"
+      if command -v container >/dev/null 2>&1; then ENGINE=container
+      elif command -v docker >/dev/null 2>&1; then ENGINE=docker
+      else die "no container engine found — install the Apple 'container' CLI (macOS 26) or Docker"
       fi
       ENGINE_BIN="$ENGINE"
       ;;
