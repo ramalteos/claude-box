@@ -236,6 +236,13 @@ the host keeps going:
 - A bot's follow-up after an agent's reply does not reopen a thread. That covers
   CodeRabbit's "Understood, I'll leave this for human review" and its learnings. Your reply
   or another person's does reopen it.
+- alteos-dave-ai approves nothing while a thread is unresolved ("Not approved: 1 review
+  threads are still unresolved"). When its latest review of the head says so, every open
+  thread an agent already answered (or that is outdated) goes to the implementer once, as
+  `open thread <id>`. The implementer resolves what its reply settled and leaves what waits
+  on you. qa's approval stands, since resolving a thread changes no code. A thread still
+  open after that is yours: the run prints its link and stops asking the bot. Once nothing
+  is open, the bot gets one more ask, even past the per-head cap.
 - Any finding withdraws the qa approval and goes to the implementer.
   - **Valid:** the implementer fixes it, replies `Fixed in <sha>: …` and resolves the
     thread.

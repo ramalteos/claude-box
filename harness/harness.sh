@@ -1012,6 +1012,7 @@ iso_at() {  # <epoch> — BSD date takes -r seconds, GNU date takes -d @seconds
 }
 
 review_record() { printf '%s/reviews/%s\n' "$INSTANCE_STATE" "$(task_key "${1#"$INSTANCE"/}")"; }
+review_handed() { printf '%s.open-threads\n' "$(review_record "$1")"; }
 review_limit_file() { printf '%s/review-limits/%s\n' "$INSTANCE_STATE" "$1"; }
 
 # alteos-dave-ai runs on a plan with a usage window: past it, every ask is answered with "I could
@@ -1081,10 +1082,14 @@ REVIEW_QUERY='query($owner:String!,$name:String!,$number:Int!){repository(owner:
 #   review <author> <submittedAt> <state> <me|bot|human>     (reviews of the current head)
 #   reply <bot> <createdAt> limit <reset>                     (a bot that hit its usage limit)
 #   finding <kind> <url> <where> <who> <text>
+#   refused <bot> <submittedAt> <unresolved threads>         (its latest review of the head says
+#                                                             it approves nothing while one is open)
+#   waiting <thread id> <url> <where>                         (open, answered, already handed over)
+# <handed> lists the thread ids already given to the implementer as open threads.
 # A usage-limit reply is remembered per bot as a side effect. Returns 1 when gh could not say —
 # that is not a clean PR, only an unknown one.
-pr_review_scan() {  # <pr url> <out>
-  local pr="$1" out="$2" rest owner name number raw me rc=0 bot until f
+pr_review_scan() {  # <pr url> <out> [handed]
+  local pr="$1" out="$2" handed="${3:-}" rest owner name number raw me rc=0 bot until f
   case "$pr" in https://github.com/*/*/pull/[0-9]*) ;; *) return 1 ;; esac
   rest="${pr#https://github.com/}"; owner="${rest%%/*}"; rest="${rest#*/}"; name="${rest%%/*}"
   number="${rest##*/pull/}"; number="${number%%[!0-9]*}"
@@ -1094,10 +1099,11 @@ pr_review_scan() {  # <pr url> <out>
   "$GH_BIN" api graphql -f query="$REVIEW_QUERY" -F owner="$owner" -F name="$name" \
     -F number="$number" > "$raw" 2>/dev/null || rc=1
   if [ "$rc" = 0 ]; then
-    python3 - "$raw" "$me" "$(review_bots | paste -s -d, -)" "$REVIEW_SIGN" > "$out" <<'PY_SCAN' || rc=1
-import json, re, sys
+    python3 - "$raw" "$me" "$(review_bots | paste -s -d, -)" "$REVIEW_SIGN" "$handed" > "$out" <<'PY_SCAN' || rc=1
+import json, os, re, sys
 from datetime import datetime, timedelta, timezone
 raw, me, bots, sign = sys.argv[1], sys.argv[2], set(filter(None, sys.argv[3].split(","))), sys.argv[4]
+handed = set(open(sys.argv[5]).read().split()) if sys.argv[5] and os.path.isfile(sys.argv[5]) else set()
 try:
     pr = json.load(open(raw))["data"]["repository"]["pullRequest"]
     head = pr["headRefOid"]
@@ -1163,17 +1169,30 @@ for c in (pr.get("comments") or {}).get("nodes") or []:
     body = c.get("body") or ""
     if login(c) in bots and re.search(r"could not finish the review because[^\n]*usage limit", body, re.I):
         record("reply", login(c), c.get("createdAt") or "", "limit", reset_of(body, c.get("createdAt")))
+# alteos-dave-ai approves nothing while a thread is unresolved, and says so in its review.
+refused = []
+for bot in sorted(bots):
+    mine = sorted((r for r in on_head if login(r) == bot), key=lambda r: r.get("submittedAt") or "")
+    if mine and re.search(r"Not approved: \d+ review threads? (?:is |are )?still unresolved",
+                          mine[-1].get("body") or "", re.I):
+        refused.append((bot, mine[-1].get("submittedAt") or ""))
+unresolved, open_threads = 0, []
 for t in (pr.get("reviewThreads") or {}).get("nodes") or []:
-    if t.get("isResolved") or t.get("isOutdated"):
+    if t.get("isResolved"):
         continue
+    unresolved += 1
     first = ((t.get("first") or {}).get("nodes") or [{}])[0]
     chain = (t.get("recent") or {}).get("nodes") or [first]
     voices = [voice(c) for c in chain]
     agent = max([i for i, v in enumerate(voices) if v == "agent"] or [-1])
     person = max([i for i, v in enumerate(voices) if v in ("human", "owner")] or [-1])
-    if agent >= 0 and person < agent:
-        continue               # answered; a bot's follow-up (an acknowledgement) does not reopen it
     where = "%s:%s" % (t.get("path") or "?", t.get("line") or "?")
+    if t.get("isOutdated") or (agent >= 0 and person < agent):
+        # answered (a bot's follow-up does not reopen it), or outdated: nothing to fix, but open
+        last = chain[agent] if agent >= 0 else first
+        open_threads.append((t.get("id") or "?", last.get("url") or first.get("url"), where,
+                             login(first), clean(last.get("body"))))
+        continue
     if person > 0:             # someone spoke after the first comment: their word is the finding
         latest = chain[person]
         said_by = ("%s without the agent signature (the account owner)" % me
@@ -1184,6 +1203,17 @@ for t in (pr.get("reviewThreads") or {}).get("nodes") or []:
     else:
         record("finding", "thread " + (t.get("id") or "?"), first.get("url"), where, login(first),
                clean(first.get("body")))
+for bot, at in refused:
+    record("refused", bot, at, unresolved)
+if refused:
+    names = ", ".join(bot for bot, _ in refused)
+    for tid, url, where, first_by, said in open_threads:
+        if tid in handed:
+            record("waiting", tid, url, where)
+        else:
+            record("finding", "open thread " + tid, url, where, first_by,
+                   "Answered, but still open, and %s approves nothing while a thread is open. "
+                   "The last reply: %s" % (names, said))
 # A review body is answered by a later PR comment from our login. The owner's own (unsigned)
 # answers any review before it. An agent answers only the findings it was given, so its comment
 # answers a review only when it names the review's URL. A command to a bot answers nothing, and
@@ -1249,14 +1279,19 @@ PY_SCAN
 
 # Every unanswered finding on a task's PRs, numbered, into <out>. 0 when there is at least one.
 review_findings() {  # <doc> <out>
-  local doc="$1" out="$2" pr scan kind id url where who text n=0
+  local doc="$1" out="$2" pr scan kind id url where who text n=0 handed
   : > "$out"
   scan="$(mktemp)"
+  handed="$(review_handed "$doc")"
   while IFS= read -r pr; do
     [ -n "$pr" ] || continue
-    pr_review_scan "$pr" "$scan" || continue
+    pr_review_scan "$pr" "$scan" "$handed" || continue
     while IFS=$'\t' read -r kind id url where who text; do
       [ "$kind" = finding ] || continue
+      # An open thread goes to the implementer once; left open after that, it is the owner's.
+      case "$id" in ("open thread "*)
+        mkdir -p "$(dirname "$handed")"; printf '%s\n' "${id#open thread }" >> "$handed" ;;
+      esac
       n=$((n + 1))
       printf '%s. %s on %s — %s, %s\n   %s\n   %s\n\n' "$n" "$who" "$pr" "$id" "$where" "$url" "$text" >> "$out"
     done < "$scan"
@@ -1346,6 +1381,12 @@ review_ask_again() {  # <doc>
         review_post "$pr" "$bot" "$head"; asked_now=0; continue
       fi
       [ -n "$latest" ] || [[ ! "$asked" > "$stale" ]] || continue   # still waiting on it
+      # It refused over threads left open, and none is open now: that refusal is stale, so it
+      # gets one ask past the cap.
+      if [ "$n" -lt "$((CLAUDE_BOX_REVIEW_ASKS + 1))" ] && awk -F'\t' -v b="$bot" -v s="$asked" \
+           '$1 == "refused" && $2 == b && $3 >= s && $4 == 0 { f = 1 } END { exit !f }' "$scan"; then
+        review_post "$pr" "$bot" "$head"; asked_now=0; continue
+      fi
       if [ "$n" -lt "$CLAUDE_BOX_REVIEW_ASKS" ]; then
         review_post "$pr" "$bot" "$head"; asked_now=0
       fi
@@ -1408,6 +1449,26 @@ review_ready() {  # <doc> <task> <repo>
   done
 }
 
+# Threads the implementer was handed because a bot approves nothing while they are open, and left
+# open: they wait on the owner, and asking the bot again only repeats its refusal. Prints them;
+# 0 when there are any.
+review_waits_on_owner() {  # <doc>
+  local doc="$1" pr scan list="" bots=""
+  scan="$(mktemp)"
+  while IFS= read -r pr; do
+    [ -n "$pr" ] || continue
+    pr_review_scan "$pr" "$scan" "$(review_handed "$doc")" || continue
+    list="$list$(awk -F'\t' '$1 == "waiting" { printf "    %s  (%s)\n", $3, $4 }' "$scan")"
+    bots="$bots $(awk -F'\t' '$1 == "refused" { print $2 }' "$scan")"
+  done < <(fm_list_items "$doc" pr)
+  rm -f "$scan"
+  [ -n "$list" ] || return 1
+  echo "  $(printf '%s\n' $bots | sort -u | paste -s -d, - | sed 's/,/, /g') approves nothing while these threads are open, and they wait on you:"
+  printf '%s\n' "$list"
+  echo "  resolve them on GitHub (or answer them), then press Review again on the task in the dashboard"
+  return 0
+}
+
 # After the bots were asked: wait for them, ask a silent or non-approving one again (within the
 # cap per head), and ride out a usage limit. 0 when there are findings to send back; 1 when the
 # head is approved or the run can do nothing more for it.
@@ -1430,6 +1491,7 @@ review_until_answered() {  # <doc> <findings>
       echo "  press Review again on the task in the dashboard to ask once more"
       return 1
     fi
+    review_waits_on_owner "$doc" && return 1
     review_ask_again "$doc" && continue
     echo "  $(review_bot_names) has not approved the pull request at its current head, and every"
     echo "  point raised on it is answered — press Review again on the task in the dashboard to ask once more"
@@ -1468,6 +1530,10 @@ For each finding:
 - A finding in a review's body (no thread): answer it in one PR comment that starts with
   `Re <the review's link>:`, then point by point, with the same `Fixed in <short sha>: …` lines.
   A reply that does not name the review leaves it unanswered.
+- An open thread (`open thread <id>` in the list) already has a reply, but the review bot
+  approves nothing while a thread is open. If the reply settled it, resolve the thread. If it
+  waits on the owner's decision, leave it open and do not reply again. Change code only if the
+  reply promised a change that is not in yet.
 - Keep every reply to one or two sentences: what changed, or the reason with a `path:line`.
   No thanks, no recap.
 - A request to drop commit trailers (`Co-Authored-By`): change nothing, reply that it is the
@@ -1497,8 +1563,16 @@ MSG
 # Unanswered findings on an approved task: the approval is withdrawn, so nothing merges over them
 # and the next round starts from them.
 review_send_back() {  # <doc> <findings file> <where it was found>
-  local doc="$1" n
+  local doc="$1" n open
   n="$(grep -c '^[0-9][0-9]*\. ' "$2" 2>/dev/null || true)"
+  open="$(grep -c '^[0-9][0-9]*\. .* — open thread ' "$2" 2>/dev/null || true)"
+  # Resolving a thread changes no code: qa's approval stands. A push moves the head, and an
+  # approval of an older head is reviewed again anyway.
+  if [ "${n:-0}" -gt 0 ] && [ "$open" = "$n" ]; then
+    task_append_note "$doc" "- host $(date -u +%Y-%m-%d): $n answered thread(s) still open on the pull request ($3) — the review bot approves nothing while one is; the implementer resolves what its reply settled"
+    note "    $(basename "$doc"): $n answered thread(s) still open — to the implementer to resolve"
+    return 0
+  fi
   set_task_field "$doc" qa changes-requested
   rm -f "$(approval_path "$doc")"
   task_append_note "$doc" "- host $(date -u +%Y-%m-%d): ${n:-some} unanswered review comment(s) on the pull request ($3) — qa approval withdrawn; the implementer answers them next"
@@ -4642,6 +4716,7 @@ criterion, and hand it back for review. Never ask a human to run anything locall
       # a human approves instead) or have been asked as often as one head is worth.
       [ "$(task_status "$doc")" = in-review ] || break
       if ! review_findings "$doc" "$findings"; then
+        review_waits_on_owner "$doc" && break
         # The bots review only a ready PR. A task approved in an earlier run can still hold a
         # draft (CI was red or running then), and nothing marked it ready since.
         if ! review_ready "$doc" "$t" "$trepo"; then

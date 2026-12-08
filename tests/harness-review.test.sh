@@ -612,6 +612,57 @@ out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
 assert_eq "it stops asking once the bot approves" "$(asks)" "1"
 case "$out" in *"has not approved"*) fail "an approval ends the asking" ;; *) ok "an approval ends the asking" ;; esac
 
+# A thread left open blocks alteos-dave-ai: it approves nothing while one is unresolved. A thread
+# an agent answered but left open counted as done, so the run asked the bot until the cap and
+# said "every point raised on it is answered". Such a thread goes to the implementer once —
+# resolve it if the reply settled it, leave it if it waits on the owner — and after that it is
+# the owner's: the run names it and stops asking.
+REFUSED="R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells.
+
+Not approved: 1 review threads are still unresolved."
+reset; task t1 in-review approved
+gql 1 aaa "$REFUSED" "T:op1:0:0:coderabbitai:me+=Left as is because it is a human call:src/a.ts:5:OPEN-ONE"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+f="$(cat "$SANDBOX/f.txt")"
+assert_eq "an answered thread the bot's refusal counts is a finding" "$rc" "0"
+assert_contains "named as an open thread, by its id" "$f" "open thread op1"
+assert_contains "with the reply it already has" "$f" "Left as is because it is a human call"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "it is handed over once" "$rc" "1"
+gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2099-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 1 smell." \
+          "T:op2:0:0:coderabbitai:me+:src/a.ts:5:NO-REFUSAL"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "without the refusal an answered thread stays answered" "$rc" "1"
+
+# In a run: the implementer gets the open thread once, qa's approval stands (resolving a thread
+# changes no code), and a thread it leaves open is named as yours, with no ask spent on it.
+reset; task t1 in-review; : > "$ARGV"
+gql 1 aaa "$REFUSED" "T:op1:0:0:coderabbitai:me+=Left as is because it is a human call:src/a.ts:5:OPEN-ONE"
+writes "*-qa-reviewer-t1|$DOC|qa|approved"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
+assert_ok "the open thread goes to the implementer" grep -q 'open thread op1' "$ARGV"
+assert_eq "once" "$(grep -cE -- '^claude-box-.*-software-engineer-t1(-[0-9]+)?$' "$ARGV")" "1"
+assert_eq "qa is not asked again over a thread" "$(grep -cE -- '^claude-box-.*-qa-reviewer-t1(-[0-9]+)?$' "$ARGV")" "1"
+assert_eq "and its approval stands" "$(task_field "$DOC" qa)" "approved"
+assert_contains "the run names the thread left for you" "$out" "discussion_op1"
+assert_eq "and asks the bot nothing while it is open" "$(asks)" "0"
+
+# Resolved by the implementer after the asks at this head ran out: the bot's refusal is stale,
+# so it is asked once more, past the cap.
+reset; task t1 in-review; : > "$ARGV"
+gql 1 aaa "$REFUSED" "T:op1:0:0:coderabbitai:me+=Fixed in abc:src/a.ts:5:OPEN-ONE"
+gql resolved aaa "$REFUSED" "T:op1:1:0:coderabbitai:me+=Fixed in abc:src/a.ts:5:OPEN-ONE"
+gql on-comment aaa "R:alteos-dave-ai:APPROVED:aaa:2099-01-02T00:00:00Z:Reviewed at aaa: 0 bugs; 0 misaligned; 0 smells."
+mv "$SANDBOX/gql-on-comment.json" "$SANDBOX/on-comment.json"
+mkdir -p "$(dirname "$(review_record "$DOC")")"
+printf '%s\t%s\t%s\t%s\n' "$PR" alteos-dave-ai aaa 2026-01-01T00:00:00Z "$PR" alteos-dave-ai aaa 2026-01-01T00:01:00Z \
+  > "$(review_record "$DOC")"
+writes "*-qa-reviewer-t1|$DOC|qa|approved" \
+       "*-software-engineer-t1|$SANDBOX/gql-1.json|__copy|$SANDBOX/gql-resolved.json"
+out="$("$CB" harness do "$INST" --task "$TASK" --max-rounds 3 2>&1)"
+assert_eq "a refusal over threads now resolved is asked once more, past the cap" "$(asks)" "1"
+case "$out" in *"has not approved"*) fail "and the bot's approval ends it" ;; *) ok "and the bot's approval ends it" ;; esac
+
 # A bot at its usage limit: the run waits for the reset or a human approval, at most
 # CLAUDE_BOX_REVIEW_LIMIT_WAIT, and does not ask again before the reset.
 reset; task t1 in-review; : > "$ARGV"
