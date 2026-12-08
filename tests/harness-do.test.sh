@@ -536,6 +536,57 @@ CLAUDE_BOX_FAKE_HOOK="$SANDBOX/follow-hook.sh" TASK_DIR="$TASK_DIR" "$CB" harnes
 assert_fails "with every follow-up taken, no box is spent on them" \
   grep -qE -- '-pm-follow-ups(-[0-9]+)?$' "$CLAUDE_BOX_FAKE_STATE/argv.log"
 
+# --- a task blocked on its dependencies is retried once they move on ---------------------
+# qa blocked t6 on a failure in t3's code. t3 was fixed and approved, and t6 still waited seven
+# hours for someone to type --retry. A blocked task whose every dependency is approved or done
+# since it last ran gets one more try; one that ran after that does not.
+export CLAUDE_BOX_FAKE_STATE="$SANDBOX/fake-deps"; mkdir -p "$CLAUDE_BOX_FAKE_STATE"
+rm -f "$TASK_DIR"/*.md
+cat > "$TASK_DIR/d1.md" <<'EOF'
+---
+type: Task
+x-workflow: in-review
+target_repo: demo-repo
+acceptance_criteria: [ "x" ]
+open_questions: [ ]
+qa: approved
+pr: [ ]
+---
+EOF
+blocked_on_d1() {  # <started_at>
+cat > "$TASK_DIR/b1.md" <<EOF
+---
+type: Task
+x-workflow: blocked
+blocked_reason: "d1 must create its topics first"
+depends_on: [ /projects/auto/tasks/d1.md ]
+started_at: $1
+assignee: lead-dev
+target_repo: demo-repo
+acceptance_criteria: [ "x" ]
+open_questions: [ ]
+pr: [ ]
+---
+EOF
+}
+( CLAUDE_BOX_SOURCE_ONLY=1 . "$CB"; set +e; resolve_instance "$INST" >/dev/null 2>&1
+  f="$(approval_path "$TASK_DIR/d1.md")"; mkdir -p "$(dirname "$f")"; printf 'none\taaa\n' > "$f" )
+cat > "$SANDBOX/deps-hook.sh" <<'HOOK'
+#!/usr/bin/env bash
+case "$1" in *lead-dev-b1*) sed -i.bak 's/^x-workflow: .*/x-workflow: in-review/' "$TASK_DIR/b1.md"; rm -f "$TASK_DIR/b1.md.bak" ;; esac
+HOOK
+chmod +x "$SANDBOX/deps-hook.sh"
+blocked_on_d1 2026-01-01T00:00:00Z
+out="$(CLAUDE_BOX_FAKE_HOOK="$SANDBOX/deps-hook.sh" TASK_DIR="$TASK_DIR" "$CB" harness do "$INST" --resume --max-rounds 1 --passes 1 2>&1)"
+assert_eq "a task blocked on dependencies that moved on is worked again" \
+  "$(grep -cE -- '^claude-box-h-.*-lead-dev-b1(-[0-9]+)?$' "$CLAUDE_BOX_FAKE_STATE/argv.log")" "1"
+assert_contains "and the run says why" "$out" "every task it depends on"
+: > "$CLAUDE_BOX_FAKE_STATE/argv.log"
+blocked_on_d1 2099-01-01T00:00:00Z
+CLAUDE_BOX_FAKE_HOOK="$SANDBOX/deps-hook.sh" TASK_DIR="$TASK_DIR" "$CB" harness do "$INST" --resume --max-rounds 1 --passes 1 >/dev/null 2>&1
+assert_fails "one that ran after they moved stays blocked" \
+  grep -qE -- '-lead-dev-b1(-[0-9]+)?$' "$CLAUDE_BOX_FAKE_STATE/argv.log"
+
 # --- a blocked task must not kill the run --------------------------------------
 # `[ test ] && printf` as the last command in a loop leaves the loop's exit status at 1, which
 # fails the enclosing command substitution and — under set -e — exits the whole script with no

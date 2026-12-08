@@ -736,6 +736,8 @@ function render(s) {
         </div>
         <div class="task-actions">
           ${can("promote") && t.status === "draft" ? `<button onclick="event.stopPropagation();act('promote',${jsq(t.path)})">promote</button>` : ""}
+          ${can("work-on") && !t.working && ["blocked", "ready", "in-progress"].includes(t.status)
+            ? `<button onclick="event.stopPropagation();act('work-on',${jsq(t.path)})" title="build this task now, whatever blocked it: harness do --task … --retry, in the background">work on it</button>` : ""}
           ${can("review-again") && (t.prs || []).length && !t.working && (t.status === "in-review" || t.status === "in-progress")
             ? `<button onclick="event.stopPropagation();act('review-again',${jsq(t.path)})" title="ask the review bots about the PR's current head again; what they find goes back to the implementer">review again</button>` : ""}
           ${can("done") && t.status !== "done" ? `<button onclick="event.stopPropagation();act('done',${jsq(t.path)})" title="close this out yourself: records what every PR on it was at that moment, merged or not">mark done</button>` : ""}

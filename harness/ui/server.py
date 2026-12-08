@@ -1360,7 +1360,7 @@ ACTIONS_ENABLED = os.environ.get("CB_UI_ACTIONS", "0") == "1"
 # renders buttons it can honour.
 SUPPORTED_ACTIONS = ["stop", "tick", "promote", "done", "memory-accept", "memory-drop",
                      "delete-task", "delete-project", "delete-objective", "purge-history",
-                     "review-again"]
+                     "review-again", "work-on"]
 TASK_PATH = re.compile(r"^projects/[A-Za-z0-9._-]{1,80}/tasks/[A-Za-z0-9._-]{1,80}\.md$")
 REVIEW_RUNS: dict = {}    # task path → the `harness do --review` this server started for it
 
@@ -1400,6 +1400,35 @@ def review_again(path: str) -> dict:
             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     return {"ok": True, "output": "asking the review bots again; their findings go back to the "
                                   "implementer. Log: %s" % log}
+
+
+WORKABLE = ("blocked", "ready", "in-progress")
+
+
+def work_on(path: str) -> dict:
+    """`harness do --task <path> --retry`, left running: the task is built (or rebuilt) now,
+    whatever blocked it. A blocked task otherwise waits for someone to type that command; one
+    waited seven hours for a dependency that had long been fixed. Detached, like review again,
+    and refused while another run or box already works the task."""
+    task = task_by_key(path)
+    if task.get("path") != path:
+        return {"ok": False, "output": "not a task in this panel"}
+    if task.get("status") not in WORKABLE:
+        return {"ok": False, "output": "a %s task is not one to work on — only %s" % (
+            task.get("status") or "?", ", ".join(WORKABLE))}
+    running = REVIEW_RUNS.get(path)
+    if running is not None and running.poll() is None:
+        return {"ok": False, "output": "a run for this task is already going"}
+    who = other_worker(task)
+    if who:
+        return {"ok": False, "output": who + " — not starting a second run on it"}
+    log = STATE / "logs" / ("work-on-%s-%s.log" % (SLUG, re.sub(r"[^A-Za-z0-9._-]", "_", path)))
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with open(log, "ab") as out:
+        REVIEW_RUNS[path] = subprocess.Popen(
+            [RUNNER, "harness", "do", str(INSTANCE), "--task", path, "--retry"],
+            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    return {"ok": True, "output": "working on it now. Log: %s" % log}
 
 
 def run_diff(task_id: str, repo: str = "") -> str:
@@ -1458,6 +1487,8 @@ def do_action(name: str, arg: str) -> dict:
         cmd = [RUNNER, "harness", "delete", str(INSTANCE), "--objective", arg, "-y"]
     elif name == "review-again" and TASK_PATH.match(arg) and _rel_ok(arg):
         return review_again(arg)
+    elif name == "work-on" and TASK_PATH.match(arg) and _rel_ok(arg):
+        return work_on(arg)
     elif name == "purge-history":
         # Activity, runs and logs are all the same thing on disk: diagnostics under the
         # state directory. One command clears them; the panel's documents are not touched.

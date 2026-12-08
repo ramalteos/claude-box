@@ -126,6 +126,11 @@ It stops where a human is genuinely required:
 | `3` | autonomy is `gated`, so promotion is yours | promote, or `harness autonomy promote` |
 | `0` | the task reached `done` | nothing |
 
+A task blocked with a reason waits for `--retry`, with two exceptions. `--resume` retries
+it once every task it `depends_on` is qa-approved or done since it last ran. And the
+dashboard's **work on it** button (with `--actions`) runs `harness do --task <it> --retry` in
+the background for a blocked, ready or idle in-progress task.
+
 `do` is for one request in the foreground: no polling, no idle ticks, no cost while
 nothing happens. `loop` is a scheduler for a queue (several projects, CI finishing later,
 questions answered tomorrow); every tick spends a project-manager box whether or not
@@ -448,6 +453,8 @@ claude-box harness ui --actions        # the page may also act, with a token min
   log tail. **Logs**: every recent box, running or finished.
 - **Roles**: what each is for, model and effort, whether it is working now, runs,
   failures, total and average cost and time.
+- **work on it** on a blocked, ready or idle in-progress task (with `--actions`): starts
+  `harness do --task <it> --retry` in the background, unless a run or box already has it.
 - **Memory**: what is in each tier, readable in full; proposals with **accept** and
   **drop** when actions are enabled, routed through `harness memory`.
 - Refused dispatches with reasons; run history badging any reverted promotion.

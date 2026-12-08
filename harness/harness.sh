@@ -3271,6 +3271,32 @@ blocked_retryable() {
   esac
 }
 
+# A task blocked with a reason waits for --retry, but one whose dependencies have all moved on
+# since it last ran is worth one more try: t6 waited seven hours on t3, which had been fixed and
+# approved meanwhile. Once per change: the try moves started_at past the dependencies' time.
+deps_moved() {  # <doc> → 0 when every dependency is qa-approved or done since the task last ran
+  local doc="$1" deps dep d t newest=0 started
+  deps="$(fm_list_items "$doc" depends_on)"
+  [ -n "$deps" ] || return 1
+  while IFS= read -r dep; do
+    [ -n "$dep" ] || continue
+    d="$INSTANCE/${dep#/}"
+    [ -f "$d" ] || return 1
+    case "$(task_status "$d")" in
+      (cancelled) continue ;;
+      (done) t="$(file_mtime "$d")" ;;
+      (in-review)
+        [ "$(task_field "$d" qa)" = approved ] && [ -f "$(approval_path "$d")" ] || return 1
+        t="$(file_mtime "$(approval_path "$d")")" ;;
+      (*) return 1 ;;
+    esac
+    [ "$t" -gt "$newest" ] && newest="$t"
+  done <<< "$deps"
+  [ "$newest" -gt 0 ] || return 1
+  started="$(task_field "$doc" started_at)"
+  [[ "$(iso_at "$newest")" > "$started" ]]
+}
+
 # `box:` names the container working a task right now. Stop the run and that name outlives
 # the container, so the board keeps showing "working" for a box that no longer exists — and
 # the in-flight markers keep counting against the cap. Both are host bookkeeping, so the host
@@ -4515,7 +4541,11 @@ cmd_harness_do() {
           # treats them as a nested substitution and swallows the rest of the file.)
           # A task blocked on your question comes back once you answer it: the fold below takes
           # the answer in and unblocks it. Skipping it left every answer you gave unread.
-          (blocked) if [ "$retry" = 1 ] || blocked_retryable "$INSTANCE/$f" || has_answers "$INSTANCE/$f"; then printf '%s\n' "$f"; fi ;;
+          (blocked) if [ "$retry" = 1 ] || blocked_retryable "$INSTANCE/$f" || has_answers "$INSTANCE/$f"; then printf '%s\n' "$f"
+                    elif deps_moved "$INSTANCE/$f"; then
+                      printf '  retrying %s: every task it depends on is approved or done since it last ran\n' "$f" >&2
+                      printf '%s\n' "$f"
+                    fi ;;
         esac
       done)"
     fi

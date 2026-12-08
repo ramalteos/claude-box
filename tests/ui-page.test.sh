@@ -634,4 +634,44 @@ assert_eq "a task whose PRs all merged is done; a read-only page leaves it" \
   "$(printf '%s' "$merged" | sed -n 1p)" "in-review done in-review in-review"
 assert_eq "and the document says so, with the PRs" "$(printf '%s' "$merged" | sed -n 2p)" "True True"
 
+# --- work on it ----------------------------------------------------------------------------
+# A blocked task waited hours for someone to type `harness do --retry`. The page starts that
+# run for one task, detached, unless another run or box already works it; a task that is done,
+# in review or a draft is not the button's.
+work="$(python3 - "$REPO_DIR/harness/ui" <<'PY2'
+import pathlib, subprocess, sys, tempfile, types
+sys.path.insert(0, sys.argv[1])
+import server
+inst = pathlib.Path(tempfile.mkdtemp())
+server.INSTANCE, server.HARNESS_STATE, server.STATE, server.SLUG = inst, inst / "state", inst / "cb", "x"
+(inst / "state" / "driving").mkdir(parents=True)
+(inst / "state" / "inflight").mkdir(parents=True)
+path = "projects/p1/tasks/t6.md"
+state = {"status": "blocked"}
+server.task_by_key = lambda p: {"path": path, "id": "t6", "status": state["status"], "box": "", "prs": []}
+server.running_boxes = lambda: []
+started = []
+class Shim:
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+    @staticmethod
+    def Popen(*a, **k):
+        started.append(a[0])
+        return types.SimpleNamespace(poll=lambda: None)
+server.subprocess = Shim()
+first = server.work_on(path)
+again = server.work_on(path)
+server.REVIEW_RUNS.clear()
+state["status"] = "done"
+finished = server.work_on(path)
+print(first["ok"], "--retry" in started[0] and "--task" in started[0] and path in started[0])
+print(again["ok"], len(started))
+print(finished["ok"])
+PY2
+)"
+assert_eq "work on it starts one run of the task with --retry" "$(printf '%s' "$work" | sed -n 1p)" "True True"
+assert_eq "and not a second while the first runs" "$(printf '%s' "$work" | sed -n 2p)" "False 1"
+assert_eq "a done task is not the button's" "$(printf '%s' "$work" | sed -n 3p)" "False"
+assert_contains "the card offers it" "$html" ">work on it<"
+
 summary
