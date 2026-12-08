@@ -228,8 +228,10 @@ the host keeps going:
     approval does not), or a bot's `CHANGES_REQUESTED` review of the head;
   - an alteos-dave-ai review of the head that reports bugs or misaligned points.
 
-  A review's points count as answered only by a later PR comment from the login: an agent's
-  other than qa's, or your own. A qa verdict is not an answer.
+  A review's points count as answered only by a later PR comment from the login: your own
+  answers any review before it; an agent's (other than qa's) answers a review only when it
+  names the review's link. A qa verdict or a command to a bot (`@coderabbitai full review`)
+  is not an answer. A person's later approval or change request settles their earlier reviews.
 - A bot's follow-up after an agent's reply does not reopen a thread. That covers
   CodeRabbit's "Understood, I'll leave this for human review" and its learnings. Your reply
   or another person's does reopen it.

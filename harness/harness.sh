@@ -1184,22 +1184,42 @@ for t in (pr.get("reviewThreads") or {}).get("nodes") or []:
     else:
         record("finding", "thread " + (t.get("id") or "?"), first.get("url"), where, login(first),
                clean(first.get("body")))
-# A review body is answered by a PR comment from our login after it. Asking a bot is no answer,
-# and neither is a qa verdict: qa checks the work, it does not take up a reviewer's points.
+# A review body is answered by a later PR comment from our login. The owner's own (unsigned)
+# answers any review before it. An agent answers only the findings it was given, so its comment
+# answers a review only when it names the review's URL. A command to a bot answers nothing, and
+# neither does a qa verdict: qa checks the work, it does not take up a reviewer's points.
 qa_sign = "— %s-qa %s" % (me, sign)
-ours = [c.get("createdAt") or "" for c in (pr.get("comments") or {}).get("nodes") or []
-        if login(c) == me and qa_sign not in (c.get("body") or "")
-        and not re.match(r"^\s*@[A-Za-z0-9-]+ review\s*$", c.get("body") or "")]
+command = re.compile(r"^\s*@(?:%s)(?![A-Za-z0-9-])" % "|".join(
+    re.escape(b) for b in sorted(bots | {"coderabbitai"})), re.I)
+ours = []   # (createdAt, the body when an agent signed it, else None)
+for c in (pr.get("comments") or {}).get("nodes") or []:
+    text = c.get("body") or ""
+    if login(c) != me or qa_sign in text or command.match(text) \
+            or re.match(r"^\s*@[A-Za-z0-9-]+ review\s*$", text):
+        continue
+    ours.append((c.get("createdAt") or "", text if sign in text else None))
+
+def answered(r):
+    since, url = r.get("submittedAt") or "", r.get("url") or ""
+    named = re.compile(re.escape(url) + r"(?!\d)") if url else None
+    return any(at > since and (text is None or (named and named.search(text))) for at, text in ours)
+
+def superseded(r):  # the same person gave a verdict later: their latest word stands
+    return any(login(o) == login(r) and (o.get("submittedAt") or "") > (r.get("submittedAt") or "")
+               and o.get("state") in ("APPROVED", "CHANGES_REQUESTED") for o in reviews)
+
 # A person's review counts from any commit when it asks for something: changes requested, or a
 # list of points (an approval's "Non-blocking:" notes too). A plain approval asks for nothing.
 # A bot's review counts only on the head, where it re-reviews.
 for r in reviews:
     if login(r) == me:
         continue
-    if any(at > (r.get("submittedAt") or "") for at in ours):
+    if answered(r):
         continue
     body, state = r.get("body") or "", r.get("state") or ""
     if who(r) == "human":
+        if superseded(r):
+            continue
         points = re.search(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+\S", re.sub(r"<!--.*?-->", "", body, flags=re.S))
         asks = state == "CHANGES_REQUESTED" or (state in ("APPROVED", "COMMENTED") and points)
     elif r in on_head:
@@ -1445,8 +1465,9 @@ For each finding:
 - Only a decision no one but the repository owner can make (product scope, a policy) stays
   open: reply with the question and leave that thread unresolved. Nothing waits on it; carry
   on with the rest.
-- A finding in a review's body (no thread): answer it in one PR comment, point by point, with
-  the same `Fixed in <short sha>: …` lines.
+- A finding in a review's body (no thread): answer it in one PR comment that starts with
+  `Re <the review's link>:`, then point by point, with the same `Fixed in <short sha>: …` lines.
+  A reply that does not name the review leaves it unanswered.
 - Keep every reply to one or two sentences: what changed, or the reason with a `path:line`.
   No thanks, no recap.
 - A request to drop commit trailers (`Co-Authored-By`): change nothing, reply that it is the

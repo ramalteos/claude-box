@@ -135,7 +135,7 @@ for s in specs:
         kind = "Bot" if author == "coderabbitai" or author.endswith("[bot]") else "User"
         reviews.append({"author": {"login": author, "__typename": kind}, "state": state, "body": body,
                         "submittedAt": submitted,
-                        "url": "https://github.com/o/demo-repo/pull/1#pullrequestreview-1",
+                        "url": "https://github.com/o/demo-repo/pull/1#pullrequestreview-%d" % (len(reviews) + 1),
                         "commit": {"oid": commit}})
 json.dump({"data": {"repository": {"pullRequest": {
     "headRefOid": head, "state": "OPEN", "isDraft": os.environ.get("GH_DRAFT") == "true",
@@ -256,7 +256,7 @@ review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "an unsigned reply is not an agent's answer" "$rc" "0"
 
 gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells. - ANSWERED-BODY" \
-          "C:me:2026-01-02T00:00:00Z:Re the trailers: kept on purpose. — me-dev <!-- claude-box:agent -->"
+          "C:me:2026-01-02T00:00:00Z:Re https://github.com/o/demo-repo/pull/1#pullrequestreview-1: kept on purpose. — me-dev <!-- claude-box:agent -->"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "a review body answered by a later PR comment from our account is answered" "$rc" "1"
 gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 0 bugs; 1 misaligned; 0 smells. - ANSWERED-BODY" \
@@ -290,9 +290,15 @@ gql 1 bbb "R:someone:CHANGES_REQUESTED:aaa:2026-01-01T00:00:00Z:please rename it
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "a person's changes-requested review of an older commit is a finding" "$rc" "0"
 gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
-          "C:me:2026-01-02T00:00:00Z:Fixed in bbb: both points. — me-dev <!-- claude-box:agent -->"
+          "C:me:2026-01-02T00:00:00Z:Re https://github.com/o/demo-repo/pull/1#pullrequestreview-1: fixed in bbb. — me-dev <!-- claude-box:agent -->"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
-assert_eq "the implementer's reply after it answers it" "$rc" "1"
+assert_eq "the implementer's reply after it, naming it, answers it" "$rc" "1"
+# An agent answers the findings it was given: its comment about something else, posted after a
+# review arrived mid-round, must not silence that review.
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
+          "C:me:2026-01-02T00:00:00Z:Re dave-ai's body: fixed in bbb. — me-dev <!-- claude-box:agent -->"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "an agent's comment that does not name the review does not answer it" "$rc" "0"
 gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
           "C:me:2026-01-02T00:00:00Z:**Verified** on bbb. — me-qa <!-- claude-box:agent -->"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
@@ -310,7 +316,7 @@ gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "asking the bot again does not answer a person" "$rc" "0"
 gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
-          "C:me:2026-01-02T00:00:00Z:Fixed in bbb: both. — me-dev <!-- claude-box:agent -->" \
+          "C:me:2026-01-02T00:00:00Z:Re https://github.com/o/demo-repo/pull/1#pullrequestreview-1: fixed in bbb. — me-dev <!-- claude-box:agent -->" \
           "R:alice:COMMENTED:bbb:2026-01-03T00:00:00Z:- SECOND-ROUND still racy"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 f="$(cat "$SANDBOX/f.txt")"
@@ -328,6 +334,26 @@ gql 1 bbb "R:coderabbitai:COMMENTED:bbb:2026-01-01T00:00:00Z:Actionable comments
 - src/a.ts: guard the null"
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "a bot's review summary with a list is not" "$rc" "1"
+for ask in "@coderabbitai full review" "@alteos-dave-ai review please"; do
+  gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" "C:me:2026-01-02T00:00:00Z:$ask"
+  review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+  assert_eq "an owner's bot command does not answer a person: $ask" "$rc" "0"
+done
+# A person's latest verdict is their word: approving after asking for changes settles the ask.
+gql 1 bbb "R:someone:CHANGES_REQUESTED:aaa:2026-01-01T00:00:00Z:please rename it" \
+          "R:someone:APPROVED:bbb:2026-01-02T00:00:00Z:LGTM now."
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a person's later approval settles their own change request" "$rc" "1"
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
+          "R:icostadev:CHANGES_REQUESTED:bbb:2026-01-02T00:00:00Z:RENAME-IT after all"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+f="$(cat "$SANDBOX/f.txt")"
+assert_contains "their later change request is the finding" "$f" "RENAME-IT"
+case "$f" in *"checks the status"*) fail "a superseded review is listed" ;;
+             *) ok "the review it supersedes is not" ;; esac
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" "R:icostadev:COMMENTED:bbb:2026-01-02T00:00:00Z:"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a later inline-comment review does not supersede their points" "$rc" "0"
 
 msg="$(review_message "$SANDBOX/f.txt")"
 assert_contains "the implementer is told to sign every reply" "$msg" "<!-- claude-box:agent -->"
