@@ -974,8 +974,29 @@ def tasks() -> list:
         })
     for task in out:
         task["pr_status"] = [pr_status(u) for u in task["prs"][:3]]
+        reflect_merged(task)
     annotate_next_action(out)
     return out
+
+
+def reflect_merged(task: dict) -> None:
+    """A task whose every pull request is merged is done. The harness records that at its next
+    run, so until then a merged PR sat under "in review"; the page already holds each PR's state
+    and records it now, with no extra call to GitHub. A read-only page writes nothing."""
+    if not ACTIONS_ENABLED or task["status"] not in ("ready", "in-progress", "in-review", "blocked"):
+        return
+    prs, seen = task["prs"], task["pr_status"]
+    if not prs or len(seen) < len(prs) or any(p.get("state") != "MERGED" for p in seen):
+        return
+    path = task["abs"]
+    okf.set_key(path, "x-workflow", "done")
+    okf.set_key(path, "status", okf.derive_status(str(okf.get(path, "type") or ""), "done"))
+    line = "- host %s: every pull request merged (%s) — done" % (
+        time.strftime("%Y-%m-%d", time.gmtime()), " ".join(prs))
+    text = Path(path).read_text(errors="replace").rstrip("\n")
+    text += ("\n\n" if "\n# Notes" in text or text.startswith("# Notes") else "\n\n# Notes\n\n") + line
+    Path(path).write_text(text + "\n")
+    task["status"] = "done"
 
 
 def _slug(text: str) -> str:

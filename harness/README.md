@@ -444,6 +444,11 @@ It polls a read-only JSON endpoint over the same files the harness writes, bound
 `127.0.0.1` with no external assets. Token-shaped strings are redacted before any log or
 proposal is served.
 
+It asks GitHub about an open PR at most once a minute, about a merged one once, and not at
+all while its tab is hidden; a rate-limit answer pauses every PR fetch for five minutes.
+With `--actions`, a task whose pull requests have all merged is marked done the moment the
+page sees it, with a note listing the PRs, instead of waiting for the next harness run.
+
 ## What a role box can reach
 
 A box gets its own `~/.claude`, seeded from the sandbox config, not your host `~/.claude`.

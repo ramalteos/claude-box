@@ -603,4 +603,35 @@ assert_eq "a rate-limited answer stops every PR fetch for five minutes, and says
 assert_contains "a hidden tab does not poll" "$html" "if (document.hidden) return;"
 assert_contains "and polls at once when it shows again" "$html" 'document.addEventListener("visibilitychange"'
 
+# --- a merged PR closes its task --------------------------------------------------------
+# Nothing marked a task done until the next harness run, so a merged PR sat under "in review"
+# on the board. The page already holds each PR's state: it records the merge itself, with no
+# extra call to GitHub — and only when actions are on, since a read-only page writes nothing.
+merged="$(python3 - "$REPO_DIR/harness/ui" <<'PY2'
+import pathlib, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import server
+inst = pathlib.Path(tempfile.mkdtemp())
+server.INSTANCE = inst
+tasks = inst / "projects" / "p" / "tasks"
+tasks.mkdir(parents=True)
+def doc(name, prs):
+    (tasks / name).write_text("---\ntype: Task\ntitle: %s\nx-workflow: in-review\nstatus: active\npr: [ %s ]\n---\n\n# Context\n\nx\n"
+                              % (name, ", ".join('"https://github.com/o/r/pull/%d"' % n for n in prs)))
+doc("t1.md", [1]); doc("t2.md", [1, 2]); doc("t3.md", [])
+state = {1: "MERGED", 2: "OPEN"}
+server.pr_status = lambda u: {"url": u, "state": state[int(u.rsplit("/", 1)[1])]}
+server.ACTIONS_ENABLED = False
+before = {t["id"]: t["status"] for t in server.tasks()}
+server.ACTIONS_ENABLED = True
+after = {t["id"]: t["status"] for t in server.tasks()}
+print(before["t1"], after["t1"], after["t2"], after["t3"])
+text = (tasks / "t1.md").read_text()
+print("x-workflow: done" in text, "every pull request merged (https://github.com/o/r/pull/1)" in text)
+PY2
+)"
+assert_eq "a task whose PRs all merged is done; a read-only page leaves it" \
+  "$(printf '%s' "$merged" | sed -n 1p)" "in-review done in-review in-review"
+assert_eq "and the document says so, with the PRs" "$(printf '%s' "$merged" | sed -n 2p)" "True True"
+
 summary
