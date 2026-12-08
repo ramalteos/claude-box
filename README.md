@@ -279,10 +279,11 @@ list `@scope:registry=https://npm.pkg.github.com/` lines; the build works withou
 ### Reproducible builds
 
 Version-bearing inputs are build args, so a build can be pinned without editing the
-Dockerfile:
+Dockerfile. Build with the engine the runner uses (`container` by default; `docker build`
+takes the same flags):
 
 ```sh
-docker build -t claude-box:latest \
+container build -t claude-box:latest \
   --build-arg DEBIAN_REF=debian@sha256:<digest> \
   --build-arg GITLEAKS_VERSION=8.21.2 --build-arg GITLEAKS_SHA256=<sha256> \
   --build-arg PNPM_VERSION=10.15.0 --build-arg GH_STACK_REF=<tag> .
@@ -337,9 +338,10 @@ keep that prompt-free, install a scoped sudoers rule (validate with `visudo -c -
 <you> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w net.inet.ip.forwarding=1
 ```
 
-A run with no terminal (the dashboard, a detached `harness`) cannot answer a password
-prompt. It tries `sudo -n` and, when that is refused, stops with the command to run
-instead of hanging.
+Only a run in the foreground of a terminal is asked for the password. Anything else (a
+dashboard action, a detached `harness`, a background job) tries `sudo -n` and, when that is
+refused, stops with the command to run instead of hanging. `harness loop` checks again
+every tick, so a VPN that connects mid-loop skips ticks rather than stalling boxes.
 
 Docker Desktop NATs through its own VM and needs none of this.
 
