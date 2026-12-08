@@ -481,6 +481,59 @@ assert_contains "the run says why it stopped" "$out" "t3 must create its topics"
 assert_contains "the block stands" "$(grep -E '^x-workflow:' "$TASK_DIR/q1.md")" "blocked"
 assert_contains "with qa's reason" "$(grep -E '^blocked_reason:' "$TASK_DIR/q1.md")" "t3 must create its topics"
 
+# --- follow-ups become work -----------------------------------------------------------
+# A follow-up an agent suggested ("take this as a follow-up ticket") lived in a PR comment and
+# a task's notes, and nothing ever read it again. Roles list them in follow_ups; a run that
+# leaves one untaken ends with one project-manager box that drafts it, adds it to a task, or
+# skips it, and marks the entry. What it drafts stays a draft: promotion is yours.
+export CLAUDE_BOX_FAKE_STATE="$SANDBOX/fake-follow"; mkdir -p "$CLAUDE_BOX_FAKE_STATE"
+rm -f "$TASK_DIR"/*.md
+cat > "$TASK_DIR/f1.md" <<'EOF'
+---
+type: Task
+x-workflow: in-review
+assignee: lead-dev
+target_repo: demo-repo
+acceptance_criteria: [ "x" ]
+open_questions: [ ]
+follow_ups: [ "Guard the retry sweep (sync.ts:12): it can overwrite a newer update" ]
+qa: approved
+pr: [ ]
+---
+EOF
+cat > "$SANDBOX/follow-hook.sh" <<'HOOK'
+#!/usr/bin/env bash
+case "$1" in
+  *-pm-follow-ups*)
+    cat > "$TASK_DIR/f9.md" <<'EOF'
+---
+type: Task
+x-workflow: ready
+target_repo: demo-repo
+acceptance_criteria: [ "the sweep never overwrites a newer update" ]
+open_questions: [ ]
+---
+EOF
+    python3 - "$TASK_DIR/f1.md" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+open(p, "w").write(s.replace('newer update" ]', 'newer update --- drafted /projects/auto/tasks/f9.md" ]'))
+PY
+    ;;
+esac
+HOOK
+chmod +x "$SANDBOX/follow-hook.sh"
+out="$(CLAUDE_BOX_FAKE_HOOK="$SANDBOX/follow-hook.sh" TASK_DIR="$TASK_DIR" "$CB" harness do "$INST" --resume 2>&1)"
+assert_eq "a run that leaves a follow-up untaken ends with one project-manager box" \
+  "$(grep -cE -- '^claude-box-h-.*-pm-follow-ups(-[0-9]+)?$' "$CLAUDE_BOX_FAKE_STATE/argv.log")" "1"
+assert_contains "which is given the entry" "$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")" "Guard the retry sweep"
+assert_contains "and the entry is marked" "$(grep -E '^follow_ups:' "$TASK_DIR/f1.md")" " --- drafted"
+assert_contains "a task it drafts stays a draft" "$(grep -E '^x-workflow:' "$TASK_DIR/f9.md")" "draft"
+: > "$CLAUDE_BOX_FAKE_STATE/argv.log"
+CLAUDE_BOX_FAKE_HOOK="$SANDBOX/follow-hook.sh" TASK_DIR="$TASK_DIR" "$CB" harness do "$INST" --resume >/dev/null 2>&1
+assert_fails "with every follow-up taken, no box is spent on them" \
+  grep -qE -- '-pm-follow-ups(-[0-9]+)?$' "$CLAUDE_BOX_FAKE_STATE/argv.log"
+
 # --- a blocked task must not kill the run --------------------------------------
 # `[ test ] && printf` as the last command in a loop leaves the loop's exit status at 1, which
 # fails the enclosing command substitution and — under set -e — exits the whole script with no

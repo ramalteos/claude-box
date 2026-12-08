@@ -62,6 +62,7 @@ assert_ok "the detached box reaches the engine" \
 argv="$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")"
 assert_contains "persona comes from the instance's own role file" "$argv" "PERSONA-MARKER-software-engineer"
 assert_contains "overlay is appended after the persona"           "$argv" "Executor rules (claude-box harness)"
+assert_contains "every role is told where follow-ups go"          "$argv" "follow_ups:"
 assert_contains "memory is injected"                              "$argv" "GLOBAL-RULE: prefer small diffs."
 assert_contains "headless boxes get IS_SANDBOX (root needs it)"    "$argv" "IS_SANDBOX=1"
 # Ending its turn ends a headless box: a reviewer that left CI to a background watcher and

@@ -186,6 +186,23 @@ needs — usually a CI job, a credential a human holds, or a decision — and ei
 follow-up task for it or raise it as an `open_question`. Do not send the same task back to
 the same role expecting a different result.
 
+### 4c. Collect follow-ups
+
+Every task's `follow_ups` list holds work its roles found outside it. For each entry without
+` --- ` (in any task that is not cancelled, done ones included):
+
+- **Draft a task** in the same project when nothing covers it: `x-workflow: draft`, the entry's
+  what/where/why in `# Context` with a link back to the source task, `depends_on` the source
+  task when the work needs its unmerged code, criteria filled as in step 2.
+- **Add it to a task** that already covers that ground and has not started (`draft` or
+  `ready`): put it in that task's `# Context` or criteria.
+- **Skip it** when it is already done on the default branch, a duplicate of another entry,
+  or not worth its cost: say why.
+
+Then append ` --- drafted /projects/<slug>/tasks/<id>.md`, ` --- added to <task path>` or
+` --- skipped: <why>` to the entry. Keep every entry, and change nothing else in the source
+task. Two entries about the same work become one task.
+
 ### 5. Reflect merges
 
 When every PR on a task is merged, set the task `done`. When a project's tasks are

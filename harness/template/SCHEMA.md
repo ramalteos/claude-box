@@ -101,6 +101,8 @@ resource: <repo-path or URI of the asset this concerns>
 depends_on: [ /projects/<slug>/tasks/<id>.md, ... ]   # bundle-relative
 acceptance_criteria: [ "<testable outcome>", ... ]
 open_questions: [ "Q1: <question that blocks this>", ... ]
+follow_ups: [ "<work found outside this task: what, file:line, why>", ... ]
+                                # any role adds; the project-manager appends ` --- <what it did>`
 pr: [ ]                         # PR URL(s), set by the implementing role
 qa:                             # approved | changes-requested
                                 # set ONLY by qa-reviewer
@@ -141,6 +143,18 @@ open_questions: [ "Q1: which region should we default to? --- eu-central-1" ]
 
 The next tick folds the answer into the task and deletes the entry. A draft with
 unanswered questions is not promotable.
+
+**Follow-ups.** Work a role finds outside its task goes into `follow_ups`, not only into a PR
+comment. At the end of a `harness do` run, and at every tick, the project-manager takes each
+entry without ` --- `: it drafts a task for it in the same project, adds it to a task that
+already covers that ground, or skips it, and marks the entry:
+
+```yaml
+follow_ups: [ "Guard the retry sweep (sync.ts:12): it can overwrite a newer update --- drafted /projects/p/tasks/t7.md" ]
+```
+
+The entries stay, as the record of where each one went. A drafted follow-up is a draft like
+any other: it waits for your promotion.
 
 ## Task lifecycle
 

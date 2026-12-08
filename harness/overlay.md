@@ -63,6 +63,15 @@ Nothing you write there becomes memory until a human accepts it. Propose the few
 that will change what a future agent does; skip everything a future agent could read
 off the code just as easily.
 
+## Follow-ups
+
+Work you find outside your task (a bug next door, a gap a reviewer raised, a clean-up that
+would widen your change) goes into your task's `follow_ups:` list, one entry each: what,
+where (`file:line`) and why it matters. Saying it only in a PR comment or in `# Notes` loses
+it: nobody reads those again once the task is done. The project-manager turns each entry
+into a task, adds it to one, or skips it, and marks the entry ` --- <what it did>`. Never
+edit an entry that is already marked.
+
 ## Reporting
 
 Follow your instance's conventions for the task document: set `x-workflow`, write the

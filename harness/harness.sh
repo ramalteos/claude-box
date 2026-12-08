@@ -2832,6 +2832,77 @@ Adjust acceptance_criteria where the answer changes them. Do NOT set any task to
   return 0
 }
 
+# --- follow-ups -------------------------------------------------------------------
+# Work a role finds outside its task goes into the task's follow_ups. Said only in a PR comment
+# or a task's notes, it was read once and forgotten. The project-manager takes each untaken
+# entry — drafts a task, adds it to one, or skips it — and marks it ` --- <what it did>`.
+follow_ups_pending() {  # <scope> → the task paths with an untaken follow-up
+  local f
+  find "$INSTANCE/$1" -type f -name '*.md' -path '*/tasks/*' 2>/dev/null | sort | while IFS= read -r f; do
+    [ "$(task_status "$f")" = cancelled ] && continue
+    if fm_list_items "$f" follow_ups | grep -v -e ' --- ' -e '^$' | grep -q .; then
+      printf '%s\n' "${f#"$INSTANCE"/}"
+    fi
+  done
+  return 0
+}
+
+collect_follow_ups() {  # <task paths>
+  local list model sys effort name log before f
+  list="$(printf '%s\n' "$1" | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    printf -- '- /%s\n' "$f"
+    fm_list_items "$INSTANCE/$f" follow_ups | grep -v -e ' --- ' -e '^$' | sed 's/^/    - /'
+  done)"
+  model="$(role_model project-manager)"
+  effort="$(role_effort project-manager "$model")"
+  sys="$(role_system_prompt project-manager)"
+  name="$(unique_name "claude-box-h-$INSTANCE_SLUG-pm-follow-ups")"
+  log="$STATE_HOME/logs/$name.log"
+  mkdir -p "$INSTANCE_STATE/exits"
+  rm -f "$INSTANCE_STATE/exits/$name"
+
+  local claude_args=(claude --permission-mode bypassPermissions --model "$model"
+                     --output-format stream-json --verbose)
+  [ -n "$effort" ] && claude_args+=(--effort "$effort")
+  claude_args+=(--append-system-prompt "$sys" -p "Roles listed follow-ups on these tasks: work they found outside their own task.
+
+$list
+
+Collect each entry that has no ' --- ' yet, as your procedure's step 4c says: draft a task for it in the same project, add it to a task that already covers that ground, or skip it. Then append ' --- drafted /projects/<slug>/tasks/<id>.md', ' --- added to <task path>' or ' --- skipped: <why>' to the entry. Keep every entry. A task you draft has x-workflow: draft. Do NOT set any task to ready, and change nothing else. Then report, per entry, what you did.")
+
+  resolve_target "$INSTANCE"
+  EXTRA_RUN_ARGS=("${HEADLESS_RUN_ARGS[@]}")
+  note "collecting follow-ups ($model${effort:+, $effort})…"
+  before="$(mktemp)"
+  status_snapshot > "$before"
+  local verdicts; verdicts="$(mktemp)"
+  verdict_snapshot > "$verdicts"
+  run_box_bg "$name" isolated "$log" "$INSTANCE_STATE/exits/$name" "${claude_args[@]}"
+  wait_for_box "$name" "$INSTANCE_STATE/exits/$name" "$log" || true
+  verdict_guard "$verdicts" /dev/null project-manager
+  # Promotion is yours: anything it drafted, and anything it moved to ready, goes back to draft.
+  while IFS=$'\t' read -r f st; do
+    [ -n "$f" ] && [ "$st" != draft ] || continue
+    awk -F'\t' -v k="$f" '$1 == k { found = 1 } END { exit !found }' "$before" && continue
+    case "$f" in (*/tasks/*) ;; (*) continue ;; esac
+    set_workflow "$f" draft
+    note "  ${f#"$INSTANCE"/} was created as $st — set to draft: promotion is yours"
+  done < <(status_snapshot)
+  revert_promotions "$before" <(status_snapshot) project-manager
+  rm -f "$before" "$verdicts"
+  local why; why="$(box_failure_reason "$log" "$(cat "$INSTANCE_STATE/exits/$name" 2>/dev/null || true)")"
+  if [ -n "$why" ]; then
+    note "the follow-ups box did not do the work: $why"
+    return 1
+  fi
+  local left; left="$(printf '%s\n' "$1" | while IFS= read -r f; do
+    [ -n "$f" ] && fm_list_items "$INSTANCE/$f" follow_ups | grep -v -e ' --- ' -e '^$' || true; done | grep -c . || true)"
+  [ "${left:-0}" -eq 0 ] || note "  $left follow-up(s) still unmarked — the next tick or run takes them"
+  note "follow-ups collected — log: $log"
+  return 0
+}
+
 # --- register the stack on GitHub ----------------------------------------------
 # Opening a PR with `--base <dependency branch>` gives a correct stacked DIFF, which is the
 # part that matters for review. It does not tell GitHub the PRs form a chain — `gh stack view`
@@ -4818,6 +4889,18 @@ request, and do not restate the task." || true
     cmd_harness_do "$INSTANCE" --resume ${project:+--project "$project"} ${only_task:+--task "$only_task"} \
       --max-rounds "$rounds" --passes "$((passes - 1))" ${repo:+--repo "$repo"}
     return $?
+  fi
+
+  # What the run's roles listed as follow-ups is drafted while it is fresh: one box, only
+  # when an entry is waiting.
+  local follow_scope=projects follow
+  if [ -n "$only_task" ]; then follow_scope="$(dirname "$(dirname "$only_task")")"
+  elif [ -n "$project" ]; then follow_scope="projects/$project"; fi
+  follow="$(follow_ups_pending "$follow_scope")"
+  if [ -n "$follow" ]; then
+    echo
+    echo "── collecting follow-ups ────────────────────────────────"
+    collect_follow_ups "$follow" || true
   fi
 
   echo
