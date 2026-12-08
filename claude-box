@@ -117,17 +117,27 @@ detect_engine() {
 # silently loses egress (DNS still resolves locally, so it looks like a hang at
 # "Checking connectivity…" / endless API retries). Re-enable it when off. We only
 # touch sudo in the broken case, so the common path stays prompt-free.
-# Without a terminal (the dashboard, a detached harness) nobody can type a password, so
-# only a password-free sudo is tried there and the run fails with the fix instead of hanging.
+# Only a run in the foreground of a terminal can have its password typed; anywhere else (a
+# dashboard action, a detached harness, a background job) only a password-free sudo is tried
+# and the run fails with the fix instead of hanging.
 # Docker Desktop NATs through its own VM and needs none of this.
+#
+# stdin is not the signal: claude-graph closes it while a person watches the terminal, and a
+# dashboard action could inherit a terminal nobody reads. The foreground process group is.
+in_foreground_terminal() {
+  local pgid tpgid
+  read -r pgid tpgid <<< "$(ps -o pgid=,tpgid= -p $$ 2>/dev/null)"
+  [ -n "$tpgid" ] && [ "$tpgid" -gt 0 ] 2>/dev/null && [ "$pgid" = "$tpgid" ]
+}
+
 ensure_ip_forwarding() {
   [ "$(sysctl -n net.inet.ip.forwarding 2>/dev/null || echo 1)" = "0" ] || return 0
   note "host IP forwarding is off (VPN?) — re-enabling for container egress…"
   sudo -n sysctl -w net.inet.ip.forwarding=1 >/dev/null 2>&1 && return 0
-  if [ -t 0 ]; then
+  if in_foreground_terminal; then
     sudo sysctl -w net.inet.ip.forwarding=1 >/dev/null
   else
-    die "host IP forwarding is off (VPN?) and there is no terminal to ask for a password — run 'sudo sysctl -w net.inet.ip.forwarding=1', or install the sudoers rule in README \"Networking\""
+    die "host IP forwarding is off (VPN?) and no terminal in the foreground to ask for a password — run 'sudo sysctl -w net.inet.ip.forwarding=1', or install the sudoers rule in README \"Networking\""
   fi
 }
 

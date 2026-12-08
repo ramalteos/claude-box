@@ -1517,7 +1517,10 @@ def do_action(name: str, arg: str) -> dict:
                     "`claude-box harness ui --actions`." % (name, ", ".join(SUPPORTED_ACTIONS))}
         return {"ok": False, "output": "the argument %r is not valid for %r" % (arg, name)}
     try:
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        # Own session: no controlling terminal, so a sudo prompt fails fast instead of landing
+        # in the terminal the dashboard was started from and hanging this request.
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=900,
+                              stdin=subprocess.DEVNULL, start_new_session=True)
         return {"ok": done.returncode == 0, "output": redact((done.stdout + done.stderr)[-4000:])}
     except Exception as exc:
         return {"ok": False, "output": "%s: %s" % (type(exc).__name__, exc)}

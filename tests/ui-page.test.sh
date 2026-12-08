@@ -674,4 +674,22 @@ assert_eq "and not a second while the first runs" "$(printf '%s' "$work" | sed -
 assert_eq "a done task is not the button's" "$(printf '%s' "$work" | sed -n 3p)" "False"
 assert_contains "the card offers it" "$html" ">work on it<"
 
+# A page action runs the runner with no terminal of its own. If it inherited the terminal the
+# dashboard was started from, a sudo password prompt (host IP forwarding on Apple container)
+# would land there and hang the request. Its own session = no controlling terminal.
+session="$(python3 - "$REPO_DIR/harness/ui" <<'PY3'
+import os, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import server
+stub = os.path.join(tempfile.mkdtemp(), "session-runner")
+with open(stub, "w") as f:
+    f.write("#!/bin/sh\necho $$ $(ps -o pgid= -p $$)\n")
+os.chmod(stub, 0o755)
+server.RUNNER, server.ACTIONS_ENABLED = stub, True
+pid, pgid = server.do_action("tick", "")["output"].split()
+print("own-session" if pid == pgid else "shares the dashboard's session")
+PY3
+)"
+assert_eq "a page action runs in its own session, away from the dashboard's terminal" "$session" "own-session"
+
 summary

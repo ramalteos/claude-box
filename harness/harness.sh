@@ -2012,6 +2012,17 @@ cmd_harness_tick() {
   trap - EXIT INT TERM
 }
 
+# One loop iteration. The engine is checked every tick, not once at start: a VPN that connects
+# mid-loop turns host IP forwarding off, and every later box would hang at "Checking
+# connectivity…". A failed check skips this tick instead of ending the loop.
+loop_tick() {
+  if ! ( ensure_daemon ); then
+    note "the container engine is not ready — skipping this tick"
+    return 0
+  fi
+  tick_body "$1"
+}
+
 cmd_harness_loop() {
   local gap="10m" inst="" dry=0
   while [ $# -gt 0 ]; do
@@ -2031,7 +2042,7 @@ cmd_harness_loop() {
   trap 'lock_release; exit 0' EXIT INT TERM
   note "loop on $INSTANCE_SLUG, ${secs}s between ticks — Ctrl-C to stop"
   while :; do
-    tick_body "$dry"
+    loop_tick "$dry"
     note "sleeping ${secs}s"
     sleep "$secs"
   done
