@@ -132,7 +132,8 @@ for s in specs:
     else:
         author, state, commit, rest = rest.split(":", 3)
         submitted, body = rest[:20], rest[21:]
-        reviews.append({"author": {"login": author}, "state": state, "body": body,
+        kind = "Bot" if author == "coderabbitai" or author.endswith("[bot]") else "User"
+        reviews.append({"author": {"login": author, "__typename": kind}, "state": state, "body": body,
                         "submittedAt": submitted,
                         "url": "https://github.com/o/demo-repo/pull/1#pullrequestreview-1",
                         "commit": {"oid": commit}})
@@ -270,6 +271,63 @@ gql 1 aaa "R:alteos-dave-ai:COMMENTED:aaa:2026-01-01T00:00:00Z:Reviewed at aaa: 
           "C:me:2026-01-02T00:00:00Z:Left as is, the owner decided."
 review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
 assert_eq "the owner's unsigned comment after a review body answers it" "$rc" "1"
+
+# A person's review counts when it asks for something: changes requested, or a list of points,
+# even inside an approval and on an older commit. A plain approval stays silent.
+IGOR="Approving. The move is verbatim.
+
+Non-blocking:
+- the version test checks the status but not the message
+- the PR body still cites CI on the old head"
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a person's approval with points, on an older commit, is a finding" "$rc" "0"
+assert_contains "with its points" "$(cat "$SANDBOX/f.txt")" "checks the status but not the message"
+gql 1 bbb "R:icostadev:APPROVED:bbb:2026-01-01T00:00:00Z:LGTM, approving."
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a person's approval with no points is not" "$rc" "1"
+gql 1 bbb "R:someone:CHANGES_REQUESTED:aaa:2026-01-01T00:00:00Z:please rename it"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a person's changes-requested review of an older commit is a finding" "$rc" "0"
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
+          "C:me:2026-01-02T00:00:00Z:Fixed in bbb: both points. — me-dev <!-- claude-box:agent -->"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "the implementer's reply after it answers it" "$rc" "1"
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
+          "C:me:2026-01-02T00:00:00Z:**Verified** on bbb. — me-qa <!-- claude-box:agent -->"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a qa verdict after it does not" "$rc" "0"
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
+          "C:me:2026-01-02T00:00:00Z:I will do these in a follow-up."
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "the owner's own comment after it answers it" "$rc" "1"
+gql 1 bbb "C:me:2025-12-31T00:00:00Z:Fixed in aaa: earlier. — me-dev <!-- claude-box:agent -->" \
+          "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a reply from before the review does not answer it" "$rc" "0"
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
+          "C:me:2026-01-02T00:00:00Z:@alteos-dave-ai review"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "asking the bot again does not answer a person" "$rc" "0"
+gql 1 bbb "R:icostadev:APPROVED:aaa:2026-01-01T00:00:00Z:$IGOR" \
+          "C:me:2026-01-02T00:00:00Z:Fixed in bbb: both. — me-dev <!-- claude-box:agent -->" \
+          "R:alice:COMMENTED:bbb:2026-01-03T00:00:00Z:- SECOND-ROUND still racy"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+f="$(cat "$SANDBOX/f.txt")"
+assert_eq "a reply answers only the reviews before it" "$rc" "0"
+assert_contains "the later one is the finding" "$f" "SECOND-ROUND"
+case "$f" in *"checks the status"*) fail "an answered review is listed again" ;;
+             *) ok "the answered one is not listed again" ;; esac
+gql 1 bbb "R:icostadev:COMMENTED:bbb:2026-01-01T00:00:00Z:"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "the empty review that carries inline comments is not" "$rc" "1"
+gql 1 bbb "R:icostadev:DISMISSED:aaa:2026-01-01T00:00:00Z:$IGOR"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a dismissed review is not" "$rc" "1"
+gql 1 bbb "R:coderabbitai:COMMENTED:bbb:2026-01-01T00:00:00Z:Actionable comments posted: 1
+- src/a.ts: guard the null"
+review_findings "$DOC" "$SANDBOX/f.txt" >/dev/null 2>&1; rc=$?
+assert_eq "a bot's review summary with a list is not" "$rc" "1"
 
 msg="$(review_message "$SANDBOX/f.txt")"
 assert_contains "the implementer is told to sign every reply" "$msg" "<!-- claude-box:agent -->"
@@ -582,6 +640,13 @@ assert_eq "a tick sends an approved task with open threads back" "$(task_field "
 assert_fails "and withdraws its approval" test -s "$(approval_path "$DOC")"
 assert_contains "and says why in the task" "$(cat "$DOC")" "unanswered review"
 assert_eq "without asking the bot about a head that will change" "$(asks)" "0"
+
+reset; task t1 in-review approved
+mkdir -p "$(dirname "$(approval_path "$DOC")")"; printf '%s\t%s\n' "$PR" aaa > "$(approval_path "$DOC")"
+gql 1 aaa "R:icostadev:APPROVED:old:2026-01-01T00:00:00Z:Approving.
+- assert the message too"
+"$CB" harness tick "$INST" >/dev/null 2>&1
+assert_eq "a tick sends an approved task with a person's unanswered points back" "$(task_field "$DOC" qa)" "changes-requested"
 
 reset; task t1 in-review approved
 "$CB" harness tick "$INST" >/dev/null 2>&1

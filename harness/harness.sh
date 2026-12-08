@@ -1190,15 +1190,25 @@ qa_sign = "— %s-qa %s" % (me, sign)
 ours = [c.get("createdAt") or "" for c in (pr.get("comments") or {}).get("nodes") or []
         if login(c) == me and qa_sign not in (c.get("body") or "")
         and not re.match(r"^\s*@[A-Za-z0-9-]+ review\s*$", c.get("body") or "")]
-for r in on_head:
+# A person's review counts from any commit when it asks for something: changes requested, or a
+# list of points (an approval's "Non-blocking:" notes too). A plain approval asks for nothing.
+# A bot's review counts only on the head, where it re-reviews.
+for r in reviews:
     if login(r) == me:
         continue
     if any(at > (r.get("submittedAt") or "") for at in ours):
         continue
-    body = r.get("body") or ""
-    # alteos-dave-ai puts some findings only in the review body: "1 bug; 2 misaligned; 0 smells".
-    m = re.search(r"(\d+) bugs?; (\d+) misaligned", body)
-    if r.get("state") == "CHANGES_REQUESTED" or (m and int(m.group(1)) + int(m.group(2)) > 0):
+    body, state = r.get("body") or "", r.get("state") or ""
+    if who(r) == "human":
+        points = re.search(r"(?m)^\s*(?:[-*+]|\d+[.)])\s+\S", re.sub(r"<!--.*?-->", "", body, flags=re.S))
+        asks = state == "CHANGES_REQUESTED" or (state in ("APPROVED", "COMMENTED") and points)
+    elif r in on_head:
+        # alteos-dave-ai puts some findings only in the review body: "1 bug; 2 misaligned; 0 smells".
+        m = re.search(r"(\d+) bugs?; (\d+) misaligned", body)
+        asks = state == "CHANGES_REQUESTED" or (m and int(m.group(1)) + int(m.group(2)) > 0)
+    else:
+        asks = False
+    if asks:
         record("finding", "review body", r.get("url"), "the review body", login(r), clean(body, 1500))
 PY_SCAN
   fi

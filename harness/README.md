@@ -224,9 +224,12 @@ the host keeps going:
 - A finding is one of three things:
   - an unresolved, non-outdated thread that no agent has answered since a person last
     spoke in it (you count as a person);
-  - a `CHANGES_REQUESTED` review of the head;
-  - an alteos-dave-ai review body with bugs or misaligned points that no PR comment from
-    the login has answered since.
+  - a person's review, on any commit, that requests changes or lists points (a plain
+    approval does not), or a bot's `CHANGES_REQUESTED` review of the head;
+  - an alteos-dave-ai review of the head that reports bugs or misaligned points.
+
+  A review's points count as answered only by a later PR comment from the login: an agent's
+  other than qa's, or your own. A qa verdict is not an answer.
 - A bot's follow-up after an agent's reply does not reopen a thread. That covers
   CodeRabbit's "Understood, I'll leave this for human review" and its learnings. Your reply
   or another person's does reopen it.
