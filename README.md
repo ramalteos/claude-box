@@ -7,14 +7,14 @@ one box; `run -n N` fans a prompt out over N git worktrees; `headless` is the se
 external orchestrator drives; the [harness](harness/README.md) runs role agents over a
 task board.
 
-Works with **Docker** or Apple **`container`**; the runner detects which you have.
+Works with Apple **`container`** or **Docker**; the runner prefers `container` and falls back to Docker.
 
 ## Requirements
 
 - macOS on Apple Silicon.
-- One engine: Docker (Desktop or any daemon your `docker` CLI reaches), **or** macOS 26
-  with the `container` CLI (`brew install --cask container`) and Rosetta
-  (`softwareupdate --install-rosetta`) for its buildkit VM.
+- One engine: macOS 26 with the `container` CLI (`brew install --cask container`) and
+  Rosetta (`softwareupdate --install-rosetta`) for its buildkit VM, **or** Docker (Desktop
+  or any daemon your `docker` CLI reaches).
 - A Claude account Claude Code can log in with. No Anthropic API key is needed.
 
 ## Install
@@ -23,14 +23,14 @@ The runner is one script that finds its image context, harness and roles next to
 real path, so link it onto your PATH from a clone:
 
 ```sh
-ln -s "$PWD/claude-box" ~/.local/bin/claude-box   # engine auto-detected: Docker, then container
+ln -s "$PWD/claude-box" ~/.local/bin/claude-box   # engine auto-detected: Apple container, then Docker
 ln -s "$PWD/abox"       ~/.local/bin/abox         # same runner, engine pinned to Apple container
 claude-box build                                   # build the image, once
 claude-box                                         # a box on the current directory; /login once inside
 ```
 
-`abox <args>` is exactly `CLAUDE_BOX_ENGINE=container claude-box <args>`. Keep both when
-your `claude-box` should stay on Docker. Every command below accepts either name.
+`abox <args>` is exactly `CLAUDE_BOX_ENGINE=container claude-box <args>`: it never falls
+back to Docker. Every command below accepts either name.
 
 From inside the clone, `./claude-box` works too; from the repos root `./claude-box` is the
 *directory* and the shell says permission denied, which is not a broken script.
@@ -66,7 +66,7 @@ existing directory it is the target and is dropped from the arguments given to `
 
 ## Engines
 
-Detection prefers Docker and falls back to Apple `container`; `CLAUDE_BOX_ENGINE=docker|container`
+Detection prefers Apple `container` and falls back to Docker; `CLAUDE_BOX_ENGINE=docker|container`
 forces one (`fake` is the engine the tests use). The runner starts the engine's daemon
 when it is down: Docker Desktop is launched and waited for, `container system start`
 otherwise.
@@ -306,7 +306,7 @@ Runner:
 
 | Env var | Default | What it does |
 | --- | --- | --- |
-| `CLAUDE_BOX_ENGINE` | `auto` | `docker`, `container`, `fake`, or auto-detect (Docker first) |
+| `CLAUDE_BOX_ENGINE` | `auto` | `docker`, `container`, `fake`, or auto-detect (`container` first) |
 | `CLAUDE_BOX_ROOT` | `~/Documents/GitHub` | repos root, mounted with `$HOME`-relative parity |
 | `CLAUDE_BOX_CONFIG_HOME` | `~/Library/Application Support/claude-box` | the sandbox's Claude config and login |
 | `CLAUDE_BOX_STATE` | `~/Library/Application Support/claude-box-state` | runner state: box configs, runs, logs, locks, memory |
@@ -336,6 +336,10 @@ keep that prompt-free, install a scoped sudoers rule (validate with `visudo -c -
 # /etc/sudoers.d/claude-box-ipforward   (0440 root:wheel)
 <you> ALL=(root) NOPASSWD: /usr/sbin/sysctl -w net.inet.ip.forwarding=1
 ```
+
+A run with no terminal (the dashboard, a detached `harness`) cannot answer a password
+prompt. It tries `sudo -n` and, when that is refused, stops with the command to run
+instead of hanging.
 
 Docker Desktop NATs through its own VM and needs none of this.
 

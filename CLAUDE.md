@@ -2,7 +2,7 @@
 
 `claude-box` builds and runs the **Claude Code CLI sandbox image** (Debian base +
 `gh` + the `gh-stack` extension + gitleaks + Vite+/Node + pnpm + Claude Code). It
-runs under **Docker or Apple `container`** — the runner auto-detects, Docker
+runs under **Apple `container` or Docker** — the runner auto-detects, `container`
 first, and `CLAUDE_BOX_ENGINE` forces one. The image is defined in `Dockerfile`
 and launched by the `claude-box` runner script; see `README.md` for usage.
 
