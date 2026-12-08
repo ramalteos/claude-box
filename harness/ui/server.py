@@ -796,6 +796,20 @@ def spend() -> dict:
 
 _PR_CACHE: dict = {}
 GH = os.environ.get("CB_GH", "gh")
+# GraphQL is 5000 points an hour per user, shared with the harness and every box. A merged PR
+# never changes again and a closed one rarely does, so neither is asked about every minute.
+PR_TTL = {"MERGED": float("inf"), "CLOSED": 3600}
+# Once GitHub says the budget is spent, asking again only fails: every PR waits this long.
+RATE_LIMIT_PAUSE = 300
+_GH_PAUSED_UNTIL = 0.0
+
+
+def _rate_limited(stderr: str) -> bool:
+    global _GH_PAUSED_UNTIL
+    if "rate limit" in (stderr or "").lower():
+        _GH_PAUSED_UNTIL = time.time() + RATE_LIMIT_PAUSE
+        return True
+    return False
 
 
 _BASE_FAIL_CACHE: dict = {}
@@ -843,8 +857,13 @@ def pr_status(url: str) -> dict:
     """
     now = time.time()
     hit = _PR_CACHE.get(url)
-    if hit and now - hit["at"] < 60:
+    if hit and now - hit["at"] < PR_TTL.get(hit["value"].get("state"), 60):
         return hit["value"]
+    if now < _GH_PAUSED_UNTIL:
+        value = dict(hit["value"]) if hit else {"url": url}
+        value["error"] = "GitHub API rate limit — asking again at %s" % time.strftime(
+            "%H:%M", time.localtime(_GH_PAUSED_UNTIL))
+        return value
     value = {"url": url, "error": None}
     # The url comes from agent-written frontmatter and goes straight to gh's argv.
     if not re.match(r"^https://[^/\s]+/[^/\s]+/[^/\s]+/pull/\d+$", url or ""):
@@ -860,6 +879,8 @@ def pr_status(url: str) -> dict:
             value.update(json.loads(view.stdout))
         else:
             value["error"] = (view.stderr or "gh pr view failed").strip()[:200]
+            if _rate_limited(view.stderr):
+                return dict(hit["value"], error=value["error"]) if hit else value
         checks = subprocess.run([GH, "pr", "checks", url, "--json", "name,state,link"],
                                 capture_output=True, text=True, timeout=25)
         if checks.returncode in (0, 8) and checks.stdout.strip():

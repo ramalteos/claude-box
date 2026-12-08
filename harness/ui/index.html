@@ -943,6 +943,8 @@ function keepScroll(fn) {
 }
 
 async function poll() {
+  // A tab nobody looks at spends the GitHub API budget the boxes need.
+  if (document.hidden) return;
   const badge = document.getElementById("refreshed");
   try {
     const res = await fetch("/api/state");
@@ -1327,6 +1329,7 @@ document.querySelector(".tabs").addEventListener("click", (e) => {
 selectTab(store.get("tab") || "prs");
 
 setInterval(poll, 3000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 setInterval(tailLog, 2000);
 </script>
 </body>

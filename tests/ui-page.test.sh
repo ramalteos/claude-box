@@ -548,4 +548,59 @@ assert_contains "as announcing while the send runs" "$html" ">announcing<"
 assert_contains "and asks you to check Slack when its send is unconfirmed" "$html" ">check Slack<"
 assert_contains "the page expects the payload that carries it" "$html" "const API_EXPECTED = 21;"
 
+# --- the page must not spend the GitHub API budget --------------------------------------
+# GraphQL is 5000 points an hour per user, shared with the harness and every box. The page
+# asked twice a minute about every PR on the panel, merged ones included, from a tab nobody
+# was looking at, and the panel ran out.
+budget="$(python3 - "$REPO_DIR/harness/ui" <<'PY2'
+import subprocess, sys, time, types
+sys.path.insert(0, sys.argv[1])
+import server
+clock = [1000.0]
+class Clock:
+    def __getattr__(self, name):
+        return getattr(time, name)
+    @staticmethod
+    def time():
+        return clock[0]
+server.time = Clock()
+calls = []
+def run(argv, **k):
+    calls.append(argv)
+    url = argv[3]
+    if "pull/9" in url:
+        return types.SimpleNamespace(returncode=1, stdout="",
+                                     stderr="GraphQL: API rate limit already exceeded for user ID 1.")
+    if argv[1:3] == ["pr", "view"]:
+        state = "MERGED" if url.endswith("/1") else "OPEN"
+        return types.SimpleNamespace(returncode=0, stdout='{"number": 1, "state": "%s"}' % state, stderr="")
+    return types.SimpleNamespace(returncode=0, stdout="[]", stderr="")
+class Shim:
+    def __getattr__(self, name):
+        return getattr(subprocess, name)
+    run = staticmethod(run)
+server.subprocess = Shim()
+merged, live = "https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2"
+server.pr_status(merged); server.pr_status(live)
+clock[0] += 3600
+server.pr_status(merged); server.pr_status(live)
+print(sum(merged in c for c in calls), sum(live in c for c in calls))
+calls.clear()
+limited, other = "https://github.com/o/r/pull/9", "https://github.com/o/r/pull/3"
+server.pr_status(limited)
+first = len(calls)
+paused = server.pr_status(other)
+during = len(calls) - first
+clock[0] += 301
+server.pr_status(other)
+print(first, during, len(calls) - first - during, "rate limit" in (paused.get("error") or ""))
+PY2
+)"
+assert_eq "a merged PR is asked about once; an open one again after its minute" \
+  "$(printf '%s' "$budget" | sed -n 1p)" "2 4"
+assert_eq "a rate-limited answer stops every PR fetch for five minutes, and says so" \
+  "$(printf '%s' "$budget" | sed -n 2p)" "1 0 2 True"
+assert_contains "a hidden tab does not poll" "$html" "if (document.hidden) return;"
+assert_contains "and polls at once when it shows again" "$html" 'document.addEventListener("visibilitychange"'
+
 summary
