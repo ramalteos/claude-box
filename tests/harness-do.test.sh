@@ -436,6 +436,51 @@ CLAUDE_BOX_FAKE_HOOK="$SANDBOX/pass-hook.sh" TASK_DIR="$TASK_DIR" SANDBOX="$SAND
 assert_fails "--passes 1 makes exactly one pass" \
   bash -c 'case "$1" in *"another pass"*) exit 0 ;; *) exit 1 ;; esac' _ "$out"
 
+# --- a reviewer that blocks the task is not sent back -----------------------------------
+# qa found the failure in another task's code and blocked this one on it. The loop read only
+# `qa: changes-requested`, sent it to lead-dev anyway, and launching lead-dev cleared the block:
+# t6 went round seven times with nothing to change.
+rm -f "$TASK_DIR"/*.md; : > "$CLAUDE_BOX_FAKE_STATE/argv.log"
+cat > "$TASK_DIR/q1.md" <<'EOF'
+---
+type: Task
+x-workflow: ready
+assignee: lead-dev
+target_repo: demo-repo
+acceptance_criteria: [ "x" ]
+open_questions: [ ]
+pr: [ ]
+---
+EOF
+cat > "$SANDBOX/block-hook.sh" <<'HOOK'
+#!/usr/bin/env bash
+T="$TASK_DIR/q1.md"
+python3 - "$T" "$1" <<'PY'
+import re, sys
+p, box = sys.argv[1], sys.argv[2]
+s = open(p).read()
+def put(key, value):
+    global s
+    if re.search(r"^%s:" % key, s, re.M): s = re.sub(r"^%s:.*$" % key, "%s: %s" % (key, value), s, count=1, flags=re.M)
+    else: s = s.replace("pr: [", "%s: %s\npr: [" % (key, value), 1)
+if "lead-dev" in box:
+    put("x-workflow", "in-review")
+    s = s.replace("pr: [ ]", 'pr: [ "https://github.com/o/demo-repo/pull/9" ]', 1)
+elif "qa-reviewer" in box:
+    put("x-workflow", "blocked"); put("qa", "changes-requested")
+    put("blocked_reason", '"the failing spec is t3\'s; t3 must create its topics"')
+open(p, "w").write(s)
+PY
+HOOK
+chmod +x "$SANDBOX/block-hook.sh"
+CLAUDE_BOX_FAKE_HOOK="$SANDBOX/block-hook.sh" TASK_DIR="$TASK_DIR" \
+  out="$(CLAUDE_BOX_ROLE_TIMEOUT=25 "$CB" harness do "$INST" --resume --max-rounds 3 --passes 1 2>&1)"
+devs="$(grep -cE -- '^claude-box-h-[^/]*-lead-dev-q1(-[0-9]+)?$' "$CLAUDE_BOX_FAKE_STATE/argv.log" || true)"
+assert_eq "a task qa blocked goes to no implementer" "$devs" "1"
+assert_contains "the run says why it stopped" "$out" "t3 must create its topics"
+assert_contains "the block stands" "$(grep -E '^x-workflow:' "$TASK_DIR/q1.md")" "blocked"
+assert_contains "with qa's reason" "$(grep -E '^blocked_reason:' "$TASK_DIR/q1.md")" "t3 must create its topics"
+
 # --- a blocked task must not kill the run --------------------------------------
 # `[ test ] && printf` as the last command in a loop leaves the loop's exit status at 1, which
 # fails the enclosing command substitution and — under set -e — exits the whole script with no

@@ -109,6 +109,7 @@ project-manager drafts the documents
   → the assigned role implements, in its own box
   → qa-reviewer reviews it
       ↳ changes requested? back to the implementer, up to --max-rounds (default 10, CLAUDE_BOX_QA_ROUNDS)
+      ↳ qa blocked it, with a reason?  the run stops there: the block is not sent back
   → wait for CI, then the host merges                 (autonomy: full)
 ```
 

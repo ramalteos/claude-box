@@ -755,7 +755,7 @@ cmd_role() {
 
   # Claude Code refuses bypassPermissions as root — which every box is — unless
   # IS_SANDBOX says the containment already exists.
-  EXTRA_RUN_ARGS=(-e IS_SANDBOX=1)
+  EXTRA_RUN_ARGS=("${HEADLESS_RUN_ARGS[@]}")
   if [ "$detach" = 1 ]; then
     key="$(task_key "${task:-$role}")"
     mkdir -p "$INSTANCE_STATE/inflight" "$INSTANCE_STATE/exits"
@@ -1809,7 +1809,7 @@ tick_body() {
     echo "DRY RUN — would run the PM tick as $pm_name on $pm_model (system prompt ${#pm_sys} chars)"
   else
     resolve_target "$INSTANCE"
-    EXTRA_RUN_ARGS=(-e IS_SANDBOX=1)
+    EXTRA_RUN_ARGS=("${HEADLESS_RUN_ARGS[@]}")
     local pm_args=(claude --permission-mode bypassPermissions --model "$pm_model"
                    --output-format stream-json --verbose)
     local pm_effort; pm_effort="$(role_effort project-manager "$pm_model")"
@@ -2438,7 +2438,7 @@ Finish with: what you created (paths), what you assumed, and anything you need t
   verdict_snapshot > "$verdicts"
 
   resolve_target "$INSTANCE"
-  EXTRA_RUN_ARGS=(-e IS_SANDBOX=1)
+  EXTRA_RUN_ARGS=("${HEADLESS_RUN_ARGS[@]}")
   local claude_args=(claude --permission-mode bypassPermissions --model "$model"
                      --output-format stream-json --verbose)
   [ -n "$effort" ] && claude_args+=(--effort "$effort")
@@ -2740,7 +2740,7 @@ For every entry in an open_questions list that contains ' --- ', the text after 
 Adjust acceptance_criteria where the answer changes them. Do NOT set any task to ready — promotion is not yours. Then report, per task, what you folded in and what you changed.")
 
   resolve_target "$INSTANCE"
-  EXTRA_RUN_ARGS=(-e IS_SANDBOX=1)
+  EXTRA_RUN_ARGS=("${HEADLESS_RUN_ARGS[@]}")
   note "folding your answers in ($model${effort:+, $effort})…"
   local verdicts; verdicts="$(mktemp)"
   verdict_snapshot > "$verdicts"
@@ -4083,7 +4083,7 @@ Task document: $task (bundle-relative, this panel's root is your working directo
 Follow your role definition and the executor rules in your system prompt. Report by updating the task document.")
 
   resolve_target "$INSTANCE"
-  EXTRA_RUN_ARGS=(-e IS_SANDBOX=1)
+  EXTRA_RUN_ARGS=("${HEADLESS_RUN_ARGS[@]}")
   note "  → $role on $(basename "$task") ($model${effort:+, $effort})"
   local status_before; status_before="$(task_status "$INSTANCE/$task")"
   task_mark_working "$INSTANCE/$task" "$role" "$name"
@@ -4605,6 +4605,14 @@ $(review_message "$findings" "$role")"
             qa=changes-requested parked=1 ;;
       esac
       if [ "$qa" != approved ]; then
+      # A reviewer that blocked the task, with a reason, found work this implementer cannot do
+      # (the failure lives in another task's code, say). Sending it back anyway cleared the
+      # block when lead-dev started, and t6 went round seven times with nothing to change.
+      if [ "$(task_status "$doc")" = blocked ] && ! blocked_retryable "$doc"; then
+        echo "  qa: $qa, and it blocked the task — not sending it back:"
+        echo "    $(task_field "$doc" blocked_reason)"
+        break
+      fi
       echo "  qa: $qa — sending it back"
       local back="The qa-reviewer requested changes. Address every point, then hand it back for review."
       # CI is the source of truth. "A human has to run this" is where every one of these
