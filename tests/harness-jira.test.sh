@@ -100,12 +100,15 @@ cat > "$SANDBOX/claude" <<'FAKE'
 case " $* " in
   *" stream-json "*)
     printf '[%s]\n' "$@" > "$SANDBOX/claude.init.argv"
-    tools="$(cat "$SANDBOX/claude.tools" 2>/dev/null || echo mcp__claude_ai_Atlassian_Rovo__getJiraIssue mcp__datadog-mcp__search mcp__blender__render Bash)"
+    tools="$(cat "$SANDBOX/claude.tools" 2>/dev/null || { for t in getJiraIssue getTransitionsForJiraIssue transitionJiraIssue \
+               searchJiraIssuesUsingJql getAccessibleAtlassianResources; do printf 'mcp__claude_ai_Atlassian_Rovo__%s ' "$t"; done
+             echo mcp__datadog-mcp__search mcp__blender__render Bash; })"
     python3 -c 'import json, sys; print(json.dumps({"type": "system", "subtype": "init", "tools": sys.argv[1:]}))' $tools
     exit 0 ;;
 esac
 printf '[%s]\n' "$@" > "$SANDBOX/claude.argv"
 cat > "$SANDBOX/claude.stdin"
+[ -n "${FAKE_CLAUDE_RM:-}" ] && rm -f "$FAKE_CLAUDE_RM"
 cat "$SANDBOX/claude.out" 2>/dev/null
 exit "${FAKE_CLAUDE_EXIT:-0}"
 FAKE
@@ -201,5 +204,84 @@ H="$REPO_DIR/harness/harness.sh"
 assert_ok "the do loop closes the story when the PR merges" grep -q 'reflect_merged "\$doc"; then jira_close_done' "$H"
 assert_ok "resume closes what is pending" bash -c 'sed -n "/^board_normalise()/,/^}/p" "$1" | grep -q jira_close_done' _ "$H"
 assert_ok "a tick closes what the project-manager finished" bash -c 'sed -n "/^tick_body()/,/^}/p" "$1" | grep -q "jira_close_done projects"' _ "$H"
+
+# --- final review fixes ------------------------------------------------------------------------
+# The last story closes in the same run that checks the epic: the epic's "open" list is only
+# what this run just closed (parallel calls, a lagging search index). Checked again next pass.
+fresh
+doc projects/demo/project.md "type: Project" "title: Demo" "x-workflow: active" "jira_epic: DPT-10"
+doc projects/demo/tasks/t1.md "type: Task" "title: One" "x-workflow: done" "jira: DPT-1"
+doc projects/demo/tasks/t2.md "type: Task" "title: Two" "x-workflow: done" "jira: DPT-2"
+python3 "$J" pending "$INST" projects 3 > "$SANDBOX/pending.tsv"
+parsed="$(report '{"issues": [{"key": "DPT-1", "result": "closed"}, {"key": "DPT-2", "result": "already"}], "epics": [{"key": "DPT-10", "result": "open", "open": ["DPT-1", "DPT-2"]}]}' | python3 "$J" parse "$SANDBOX/pending.tsv")"
+assert_eq "an epic held open only by stories this run closed is checked again" \
+  "$(printf '%s\n' "$parsed" | grep '^epic' | cut -f1-3)" "epic${TAB}DPT-10${TAB}failed"
+parsed="$(report '{"issues": [{"key": "DPT-1", "result": "closed"}, {"key": "DPT-2", "result": "closed"}], "epics": [{"key": "DPT-10", "result": "open", "open": ["DPT-1", "DPT-30"]}]}' | python3 "$J" parse "$SANDBOX/pending.tsv")"
+assert_eq "an epic with other open issues stays open, without the ones just closed" \
+  "$(printf '%s\n' "$parsed" | grep '^epic')" "epic${TAB}DPT-10${TAB}open${TAB}DPT-30"
+
+# What the model reads back from Jira never reaches a task's notes raw.
+parsed="$(report "{\"issues\": [{\"key\": \"DPT-1\", \"result\": \"failed\", \"reason\": \"\\u001b[31m$(printf 'x%.0s' $(seq 1 400))\"}], \"epics\": []}" | python3 "$J" parse "$SANDBOX/pending.tsv")"
+reason="$(printf '%s\n' "$parsed" | grep "DPT-1${TAB}failed" | cut -f5)"
+assert_eq "a reason carries no control characters and is capped" \
+  "$(printf '%s' "$reason" | LC_ALL=C grep -c $'\x1b'):$([ "${#reason}" -le 200 ] && echo capped || echo "${#reason}")" "0:capped"
+
+# One pass carries at most a batch of stories; the rest wait for the next one.
+fresh
+for i in 1 2 3 4 5 6 7 8 9 10; do doc "projects/demo/tasks/b$i.md" "type: Task" "title: B$i" "x-workflow: done" "jira: DPT-$((100 + i))"; done
+assert_eq "a pass carries at most eight stories" "$(python3 "$J" pending "$INST" projects 3 | grep -c '^story')" "8"
+
+# A project with no tasks yet is not finished because an epic it shares closed.
+doc projects/fresh/project.md "type: Project" "title: Fresh" "x-workflow: active" "jira_epic: DPT-77"
+assert_eq "a project with no tasks is not finished" "$(python3 "$J" projects "$INST" DPT-77 | cut -f2)" "0"
+
+# The prompt picks the right Done and touches nothing it was not given.
+prompt="$(printf 'story\tprojects/demo/tasks/t1.md\tDPT-1\tDPT-10\t0\n' | python3 "$J" prompt versicorp.atlassian.net)"
+assert_contains "the prompt prefers a status named Done" "$prompt" 'named "Done"'
+assert_contains "and never a won't-do" "$prompt" "Won't Do"
+assert_contains "and transitions only the keys it lists" "$prompt" "only the keys listed"
+assert_contains "and closes stories before it checks epics" "$prompt" "only after every story"
+
+# The guard: a transition of a key outside the batch, or one that also writes fields, is refused
+# by a hook, whatever the model was talked into.
+printf 'story\tprojects/demo/tasks/t1.md\tDPT-1\tDPT-10\t0\n' > "$SANDBOX/pending.tsv"
+guard() { printf '%s' "$1" | python3 "$J" guard "$SANDBOX/pending.tsv" >/dev/null 2>&1; echo $?; }
+call() { printf '{"tool_name": "mcp__claude_ai_Atlassian_Rovo__transitionJiraIssue", "tool_input": %s}' "$1"; }
+assert_eq "the guard lets a batch story through" "$(guard "$(call '{"issueIdOrKey": "DPT-1", "transition": {"id": "31"}}')")" "0"
+assert_eq "and the batch's epic" "$(guard "$(call '{"issueIdOrKey": "DPT-10", "transition": {"id": "31"}}')")" "0"
+assert_eq "the guard refuses a key outside the batch" "$(guard "$(call '{"issueIdOrKey": "DPT-3", "transition": {"id": "31"}}')")" "2"
+assert_eq "and a transition that writes fields too" \
+  "$(guard "$(call '{"issueIdOrKey": "DPT-1", "transition": {"id": "31"}, "update": {"comment": [{"add": {"body": "x"}}]}}')")" "2"
+assert_eq "and anything it cannot read" "$(guard 'not json')" "2"
+
+# The host side: the guard is wired in, the connector's other tools are left out, and a connector
+# that only offers to sign in is no connector.
+fresh
+doc projects/demo/project.md "type: Project" "title: Demo" "x-workflow: active" "jira_epic: DPT-10"
+doc projects/demo/tasks/t1.md "type: Task" "title: One" "x-workflow: done" "jira: DPT-1"
+JT="getJiraIssue getTransitionsForJiraIssue transitionJiraIssue searchJiraIssuesUsingJql getAccessibleAtlassianResources"
+echo "$(for t in $JT createJiraIssue; do printf 'mcp__claude_ai_Atlassian_Rovo__%s ' "$t"; done) mcp__blender__render" > "$SANDBOX/claude.tools"
+canned '{"issues": [{"key": "DPT-1", "result": "closed"}], "epics": [{"key": "DPT-10", "result": "open", "open": ["DPT-30"]}]}'
+jira_close_done projects 2>/dev/null
+argv="$(cat "$SANDBOX/claude.argv" 2>/dev/null)"
+assert_contains "the connector's other tools are left out of the run" "$argv" "mcp__claude_ai_Atlassian_Rovo__createJiraIssue"
+assert_contains "the run carries the guard" "$argv" "[--settings]"
+assert_contains "and a turn cap" "$argv" "[--max-turns]"
+echo "mcp__claude_ai_Atlassian_Rovo__authenticate mcp__claude_ai_Atlassian_Rovo__complete_authentication" > "$SANDBOX/claude.tools"
+doc projects/demo/tasks/t2.md "type: Task" "title: Two" "x-workflow: done" "jira: DPT-2"
+rm -f "$SANDBOX/claude.argv"
+jira_close_done projects 2>/dev/null
+assert_eq "a connector that needs signing in starts no run and spends no try" \
+  "$(test -e "$SANDBOX/claude.argv" && echo ran || echo none):$(task_field "$INST/projects/demo/tasks/t2.md" jira_close_tries)" "none:"
+rm -f "$SANDBOX/claude.tools"
+
+# Never stops the caller, under the runner's own set -euo pipefail.
+out="$(bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set -euo pipefail; resolve_instance "$2" >/dev/null 2>&1
+  CLAUDE_BOX_JIRA_MAX_TRIES=x jira_close_done projects 2>/dev/null; echo carried-on' _ "$REPO_DIR/claude-box" "$INST" 2>&1)"
+assert_contains "a bad setting never stops the caller" "$out" "carried-on"
+canned '{"issues": [{"key": "DPT-2", "result": "failed", "reason": "x"}], "epics": [{"key": "DPT-10", "result": "failed", "open": []}]}'
+out="$(FAKE_CLAUDE_RM="$INST/projects/demo/tasks/t2.md" bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set -euo pipefail; resolve_instance "$2" >/dev/null 2>&1
+  jira_close_done projects 2>/dev/null; echo carried-on' _ "$REPO_DIR/claude-box" "$INST" 2>&1)"
+assert_contains "nor does a task moved away during the run" "$out" "carried-on"
 
 summary

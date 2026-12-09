@@ -3398,14 +3398,22 @@ reflect_merged() {  # <doc>
 # so a login or network hiccup is simply retried next pass. Never stops the caller: always 0.
 JIRA_TOOLS="getJiraIssue getTransitionsForJiraIssue transitionJiraIssue searchJiraIssuesUsingJql getAccessibleAtlassianResources"
 jira_close_done() {  # <scope> — a task path or projects[/<p>], relative to the panel
-  local scope="${1:-projects}" site prefix max tmp tools="" t
+  # In a subshell with -e off: the runner's `set -euo pipefail` must not let a failed write (a
+  # task moved during the run) or a bad setting stop `harness do` or a tick.
+  ( set +e; _jira_close_done "$@" ) || true
+  return 0
+}
+
+_jira_close_done() {
+  local scope="${1:-projects}" site prefix max batch tmp tools="" t
   case "$(cfg jira.enabled false)" in (True|true) ;; (*) return 0 ;; esac
   site="$(cfg jira.site "")"
   printf '%s' "$site" | grep -Eq '^[a-z0-9.-]+$' || return 0
   prefix="$(cfg jira.connector claude_ai_Atlassian_Rovo)"
-  max="${CLAUDE_BOX_JIRA_MAX_TRIES:-3}"
+  max="${CLAUDE_BOX_JIRA_MAX_TRIES:-3}";  case "$max" in (''|*[!0-9]*|0) max=3 ;; esac
+  batch="${CLAUDE_BOX_JIRA_BATCH:-8}";    case "$batch" in (''|*[!0-9]*|0) batch=8 ;; esac
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/claude-box-jira.XXXXXX")" || return 0
-  python3 "$HARNESS_DIR/jira_close.py" pending "$INSTANCE" "${scope#/}" "$max" > "$tmp/pending" 2>/dev/null
+  python3 "$HARNESS_DIR/jira_close.py" pending "$INSTANCE" "${scope#/}" "$max" "$batch" > "$tmp/pending" 2>/dev/null
   if [ ! -s "$tmp/pending" ]; then rm -rf "$tmp"; return 0; fi
   for t in $JIRA_TOOLS; do tools="${tools:+$tools,}mcp__${prefix}__$t"; done
   mkdir "$tmp/cwd"
@@ -3414,15 +3422,18 @@ jira_close_done() {  # <scope> — a task path or projects[/<p>], relative to th
   # load too: they are listed first, from the CLI's start-up line, and left out of the run.
   local bin="${CLAUDE_BOX_HOST_CLAUDE:-claude}" model="${CLAUDE_BOX_JIRA_MODEL:-haiku}" rc=0 others=""
   local base=(-p --model "$model" --tools "" --permission-mode dontAsk --disable-slash-commands --no-session-persistence)
-  others="$(python3 "$HARNESS_DIR/jira_close.py" others "$prefix" 60 "$tmp/cwd" -- \
+  others="$(python3 "$HARNESS_DIR/jira_close.py" others "$prefix" "$JIRA_TOOLS" 60 "$tmp/cwd" -- \
               "$bin" "${base[@]}" --output-format stream-json --verbose 2>/dev/null)" || rc=$?
   if [ "$rc" -eq 0 ]; then
     local drop=()
     [ -n "$others" ] && drop=(--disallowedTools "$others")
+    # The guard: a hook refuses any transition of a key outside this batch, or one that writes
+    # fields, whatever the model was talked into by what it read in Jira.
+    python3 "$HARNESS_DIR/jira_close.py" settings "$prefix" "$tmp/pending" > "$tmp/settings.json"
     python3 "$HARNESS_DIR/jira_close.py" prompt "$site" < "$tmp/pending" \
       | python3 "$HARNESS_DIR/jira_close.py" exec "${CLAUDE_BOX_JIRA_TIMEOUT:-300}" "$tmp/cwd" -- \
-          "$bin" "${base[@]}" --output-format json --allowedTools "$tools" ${drop[@]+"${drop[@]}"} \
-          > "$tmp/out" 2>/dev/null || rc=$?
+          "$bin" "${base[@]}" --output-format json --max-turns 40 --settings "$tmp/settings.json" \
+          --allowedTools "$tools" ${drop[@]+"${drop[@]}"} > "$tmp/out" 2>/dev/null || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
     case "$rc" in
@@ -3448,6 +3459,7 @@ jira_apply() {  # <parsed records> <max tries>
     case "$kind" in
       (issue)  # a=task b=key c=result d=reason
         doc="$INSTANCE/$a"
+        [ -f "$doc" ] || continue  # moved or deleted while the run worked
         case "$c" in
           (closed|already)
             set_task_field "$doc" jira_closed "$today"
@@ -3460,7 +3472,7 @@ jira_apply() {  # <parsed records> <max tries>
         esac ;;
       (epic)  # a=epic b=result c=open keys
         while IFS="$(printf '\t')" read -r project terminal tries; do
-          [ -n "$project" ] || continue
+          [ -n "$project" ] && [ -f "$INSTANCE/$project" ] || continue
           case "$b" in
             (closed|already)
               set_task_field "$INSTANCE/$project" jira_epic_closed "$today"

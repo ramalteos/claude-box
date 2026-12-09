@@ -534,7 +534,14 @@ Haiku, with no built-in tools and only the connector's issue, transition, search
 tools. It needs your Claude Code logged in with the Atlassian connector. Your settings load,
 since the connector comes with them, so the CLI is first started and stopped at its start-up
 line (about 2 s, no model call) to list your other MCP servers, and the run leaves them out:
-with every server loaded a run cost about $0.31, with only the connector about $0.003. A story that cannot be
+with every server loaded a run cost about $0.31, with only the connector about $0.003. The
+connector's other tools are denied too, and a hook refuses any transition of a key outside the
+pass's batch, or one that also writes fields: the prompt asks for transitions only, the hook
+makes sure. The story moves to a status named Done, or to the one Done-category status when
+there is exactly one, never to Won't Do, Rejected or the like; anything else fails with the
+transitions it saw. A pass carries at most eight stories (`CLAUDE_BOX_JIRA_BATCH`); the rest
+go next pass. A connector that only offers to sign in counts as missing: sign in again with
+`/mcp` in Claude Code on the Mac. A story that cannot be
 closed is retried up to three times (`jira_close_tries:`), then its note asks you to close it
 by hand. A run that fails (no `claude`, a timeout, no readable report) is retried next pass
 without spending a try. The connector's tool prefix is `jira.connector`, default
@@ -550,6 +557,7 @@ ends 2027-03-01, and re-adding the connector may change that prefix.
 | `CLAUDE_BOX_JIRA_MODEL` | `haiku` | its model |
 | `CLAUDE_BOX_JIRA_TIMEOUT` | `300` | seconds before that run is given up and retried next pass |
 | `CLAUDE_BOX_JIRA_MAX_TRIES` | `3` | tries per story or epic before a human is asked |
+| `CLAUDE_BOX_JIRA_BATCH` | `8` | stories per Jira pass |
 | `CLAUDE_BOX_ROLE_TIMEOUT` | `2700` | seconds before a wedged box is stopped |
 | `CLAUDE_BOX_STALL_TIMEOUT` | `420` | seconds of silence before a box counts as stuck; `0` disables |
 | `CLAUDE_BOX_TASK_ATTEMPTS` | `3` | timeouts before a task blocks |
