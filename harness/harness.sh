@@ -1970,6 +1970,10 @@ PY
     verdict_guard "$verdicts_mid" "$owners" "role boxes"
     local orole odoc
     while IFS=$'\t' read -r orole odoc; do
+      [ -n "$odoc" ] || continue
+      task_linearize "${odoc#"$INSTANCE"/}" "$(task_field "$odoc" target_repo)" || true
+    done < "$owners"
+    while IFS=$'\t' read -r orole odoc; do
       [ "$orole" = qa-reviewer ] || continue
       approval_settle "$odoc" "$TICK_DIR/heads-$(task_key "${odoc#"$INSTANCE"/}")"
     done < "$owners"
@@ -3444,8 +3448,14 @@ board_normalise() {
 CLAUDE_BOX_AUTOREBASE="${CLAUDE_BOX_AUTOREBASE:-1}"
 
 task_autorebase() {
-  local task="$1" repo="$2" base="$3"
   [ "$CLAUDE_BOX_AUTOREBASE" = 1 ] || return 1
+  task_rebase_push "$@"
+}
+
+# Rebase the task's worktree onto origin/<base> and push it with a lease. 0 when pushed; 1 with
+# a note when the worktree is dirty, the rebase conflicts (aborted) or the push is refused.
+task_rebase_push() {  # <task> <repo> <base>
+  local task="$1" repo="$2" base="$3"
   [ -n "$repo" ] && [ -n "$base" ] || return 1
   local repo_dir="$ROOT/${repo##*/}" name wt gd
   name="$(worktree_name "$task")"
@@ -3462,15 +3472,45 @@ task_autorebase() {
   if "${g[@]}" rebase --quiet "origin/${base#origin/}" >/dev/null 2>&1; then
     local branch; branch="$("${g[@]}" rev-parse --abbrev-ref HEAD 2>/dev/null)"
     if ( cd "$wt" && "${g[@]}" push --quiet --force-with-lease origin "HEAD:refs/heads/$branch" >/dev/null 2>&1 ); then
-      note "    rebased $name onto origin/${base#origin/} and pushed — the conflict was the base moving"
+      note "    rebased $name onto origin/${base#origin/} and pushed"
       return 0
     fi
     note "    rebased $name locally but the push was refused (someone else pushed) — leaving it to the box"
     return 1
   fi
   "${g[@]}" rebase --abort >/dev/null 2>&1 || true
-  note "    $name does not rebase cleanly onto origin/${base#origin/} — a real conflict, for the box to resolve"
+  note "    $name does not rebase cleanly onto origin/${base#origin/} — a real conflict, for the next box to resolve"
   return 1
+}
+
+# The merge commits on a task's branch above origin/<base>, one sha per line; nothing without a
+# worktree. <base> defaults to the branch the task is built on.
+task_merge_commits() {  # <task> <repo> [<base>]
+  local task="${1#/}" repo="$2" base="${3:-}" repo_dir name wt gd b
+  [ -n "$repo" ] || return 0
+  repo_dir="$ROOT/${repo##*/}"; name="$(worktree_name "$task")"
+  wt="$ROOT/_wt/$name"; gd="$repo_dir/.git/worktrees/$name"
+  [ -d "$wt" ] && [ -d "$gd" ] || return 0
+  if [ -z "$base" ]; then
+    b="$(git -C "$repo_dir" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+    base="$(task_base_branch "$task" "$repo_dir" "${b##*/}")"
+  fi
+  git --git-dir "$gd" --work-tree "$wt" rev-list --merges "origin/${base#origin/}..HEAD" 2>/dev/null || true
+}
+
+# A task branch takes its base by rebasing, never by a merge commit. A merge commit a box left
+# is rebased away here and the branch pushed with a lease — whatever CLAUDE_BOX_AUTOREBASE says:
+# rebase-only is not optional. 0 when the branch is linear; 1 when it still carries one, which
+# the next box on the task is told about.
+task_linearize() {  # <task> <repo>
+  local task="${1#/}" repo="$2" repo_dir b base
+  [ -n "$repo" ] || return 0
+  repo_dir="$ROOT/${repo##*/}"
+  b="$(git -C "$repo_dir" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
+  base="$(task_base_branch "$task" "$repo_dir" "${b##*/}")"
+  [ -n "$(task_merge_commits "$task" "$repo" "$base")" ] || return 0
+  note "    $(worktree_name "$task") carries merge commits — rebasing them away onto origin/${base#origin/}"
+  task_rebase_push "$task" "$repo" "${base#origin/}"
 }
 
 # Conflicts a pairwise check cannot see. A stack is merged as a whole, so a task can merge
@@ -4192,6 +4232,36 @@ worktree_name() {
 CLAUDE_BOX_CI_TIMEOUT="${CLAUDE_BOX_CI_TIMEOUT:-900}"
 
 # Dispatch one role at one task and block until its box exits. Returns the exit code.
+# What the next box is told when the task branch still carries a merge commit the host could
+# not rebase away (a conflict, a dirty worktree, a refused push). Empty for a linear branch.
+merge_commits_section() {  # <role> <task> <repo> <base>
+  local role="$1" base="${4#origin/}" merges
+  merges="$(task_merge_commits "$2" "$3" "$base")"
+  [ -n "$merges" ] || return 0
+  case "$role" in
+    (qa-reviewer) printf '%s' "
+
+## The task branch has merge commits
+
+It carries merge commits above \`origin/$base\`: $(printf '%s' "$merges" | cut -c1-10 | paste -s -d' ' -).
+A task branch takes its base by rebasing only, and the host could not rebase these away.
+Whatever else you find, request changes for this: the implementer rebases them off." ;;
+    (lead-dev|devops|devops-engineer|software-engineer) printf '%s' "
+
+## Your branch has merge commits
+
+It carries merge commits above \`origin/$base\`: $(printf '%s' "$merges" | cut -c1-10 | paste -s -d' ' -).
+A task branch takes its base by rebasing only, and the host could not rebase these away. Fix
+that FIRST, before any other work:
+
+    git fetch origin
+    git rebase origin/$base
+    # resolve each conflict, then: git push --force-with-lease
+
+Never \`git merge\`, never \`git pull\` without \`--rebase\`, never \`gh pr update-branch\`." ;;
+  esac
+}
+
 run_role_sync() {
   local role="$1" task="$2" repo="$3" label="$4"
   local model sys name log effort code
@@ -4235,7 +4305,8 @@ is what makes a stack look like a pile. Keep that base until the dependency merg
 retarget the PR to the default branch and never close and reopen it. If the repository runs its
 test jobs only on PRs into the default branch, the stacked PR waits for its dependency to merge
 and is retargeted then; to run CI again, push or use \`gh run rerun\`. When the base moves, rebase onto it and push with
-\`--force-with-lease\`; merge it in instead only when the task says not to force-push."
+\`--force-with-lease\`. Never a merge commit: never \`git merge\`, never \`git pull\` without
+\`--rebase\`, never \`gh pr update-branch\`."
   fi
   task_merge_state "$INSTANCE/$task" "$task" "$repo"
   # Mechanical first: if the only problem is that the base moved, fix it here and re-ask.
@@ -4282,6 +4353,7 @@ moved underneath it, which is normal in a stack. Fix that FIRST, before any othe
 A conflicting pull request cannot be merged or reviewed usefully, so nothing else you do this
 round counts until it merges cleanly again."
   fi
+  conflict="$conflict$(merge_commits_section "$role" "$task" "$repo" "${PR_MERGE_BASE:-${TASK_BASE#origin/}}")"
   claude_args+=(--append-system-prompt "$sys"
                 -p "$label${conflict}
 
@@ -4303,6 +4375,7 @@ Follow your role definition and the executor rules in your system prompt. Report
   run_box_bg "$name" isolated "$log" "$INSTANCE_STATE/exits/$name" "${claude_args[@]}"
   wait_for_box "$name" "$INSTANCE_STATE/exits/$name" "$log" || true
   code="$(cat "$INSTANCE_STATE/exits/$name" 2>/dev/null || echo unknown)"
+  task_linearize "$task" "$repo" || true
   # Before anything reads the board: a role that wrote `status: blocked` out of habit has blocked
   # the task, and reading it as in-progress would send it straight back to ready.
   okf_normalise "$task"

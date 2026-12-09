@@ -8,6 +8,7 @@
       "Bash(git push --delete:*)",
       "Bash(git push origin --delete:*)",
       "Bash(gh pr merge:*)",
+      "Bash(gh pr update-branch:*)",
       "Bash(gh repo delete:*)",
       "Bash(gh release delete:*)",
       "Bash(gh secret set:*)",

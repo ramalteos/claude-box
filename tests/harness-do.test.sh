@@ -813,4 +813,95 @@ assert_contains "a claim whose pid is no harness is taken over" \
   "$(cat "$CLAUDE_BOX_FAKE_STATE/argv.log")" "-qa-reviewer-d1"
 kill "$plain"; wait "$plain" 2>/dev/null
 
+# --- rebase only: the host takes merge commits off a task branch ---------------------------
+# A box that brought its base in with a merge commit left it on the PR (services-monorepo
+# #3589 carried seven). Branches take their base by rebasing only, so after a box the host
+# rebases any merge commit away and pushes with a lease, whatever CLAUDE_BOX_AUTOREBASE says.
+CLAUDE_BOX_SOURCE_ONLY=1 . "$CB"; set +e
+unset CLAUDE_BOX_SOURCE_ONLY
+resolve_instance "$INST" >/dev/null 2>&1
+lg() { git -C "$1" -c user.name=t -c user.email=t@t "${@:2}"; }
+LREPO="$CLAUDE_BOX_ROOT/lin-repo" LORIGIN="$SANDBOX/lin-origin.git"
+git init -q --bare "$LORIGIN"
+git init -q -b main "$LREPO"
+printf 'a\n' > "$LREPO/a.txt"; lg "$LREPO" add -A; lg "$LREPO" commit -qm base
+lg "$LREPO" remote add origin "$LORIGIN"
+lg "$LREPO" push -q origin main 2>/dev/null
+lg "$LREPO" fetch -q origin
+lg "$LREPO" remote set-head origin main >/dev/null 2>&1
+mkdir -p "$INST/projects/lin/tasks"
+lin_task() {  # <id> — a task document and its worktree with one commit of work, pushed
+  cat > "$INST/projects/lin/tasks/$1.md" <<EOF
+---
+type: Task
+title: Linear $1
+x-workflow: in-progress
+status: active
+target_repo: lin-repo
+depends_on: [ ]
+pr: [ ]
+---
+EOF
+  local wt="$ROOT/_wt/$(worktree_name "projects/lin/tasks/$1.md")" br
+  br="$(branch_for_task "projects/lin/tasks/$1.md")"
+  lg "$LREPO" worktree add -q -b "$br" "$wt" origin/main
+  printf '%s\n' "$1" > "$wt/$1.txt"; lg "$wt" add -A; lg "$wt" commit -qm "work $1"
+  lg "$wt" push -q -u origin "$br" 2>/dev/null
+  printf '%s\n' "$wt"
+}
+base_moves() {  # [<path> <text>] — a commit on main, pushed
+  local f="${1:-b.txt}" t="${2:-b}" tmp="$SANDBOX/lin-main"
+  rm -rf "$tmp"; git clone -q "$LORIGIN" "$tmp"
+  printf '%s\n' "$t" > "$tmp/$f"; lg "$tmp" add -A; lg "$tmp" commit -qm "base moved"; lg "$tmp" push -q origin main
+}
+
+WT1="$(lin_task l1)"; base_moves
+lg "$WT1" fetch -q origin; lg "$WT1" merge -q --no-ff --no-edit origin/main; lg "$WT1" push -q origin HEAD 2>/dev/null
+CLAUDE_BOX_AUTOREBASE=0 task_linearize projects/lin/tasks/l1.md lin-repo >/dev/null 2>&1
+assert_eq "merge commits on a task branch are rebased away" "$?:$(lg "$WT1" rev-list --merges origin/main..HEAD)" "0:"
+L1BR="$(branch_for_task projects/lin/tasks/l1.md)"
+assert_eq "and the rebased branch is pushed" "$(git -C "$LORIGIN" rev-parse "refs/heads/$L1BR")" "$(lg "$WT1" rev-parse HEAD)"
+assert_ok "keeping the task's own work and the base's" test -f "$WT1/l1.txt" -a -f "$WT1/b.txt"
+
+WT2="$(lin_task l2)"; before="$(lg "$WT2" rev-parse HEAD)"
+task_linearize projects/lin/tasks/l2.md lin-repo >/dev/null 2>&1
+assert_eq "a linear branch is left alone" "$?:$(lg "$WT2" rev-parse HEAD)" "0:$before"
+
+WT3="$(lin_task l3)"; base_moves l3.txt base-side
+lg "$WT3" fetch -q origin; lg "$WT3" merge -q --no-ff origin/main >/dev/null 2>&1
+printf 'resolved\n' > "$WT3/l3.txt"; lg "$WT3" add -A; lg "$WT3" commit -q --no-edit
+before="$(lg "$WT3" rev-parse HEAD)"
+task_linearize projects/lin/tasks/l3.md lin-repo >/dev/null 2>&1
+assert_eq "a merge that will not rebase is left for the box" "$?:$(lg "$WT3" rev-parse HEAD)" "1:$before"
+assert_ok "with no rebase left half done" bash -c '! test -d "$(git -C "$1" rev-parse --absolute-git-dir)/rebase-merge"' _ "$WT3"
+assert_ok "and the merge still visible to the next box" test -n "$(task_merge_commits projects/lin/tasks/l3.md lin-repo)"
+
+WT4="$(lin_task l4)"; base_moves c.txt c
+lg "$WT4" fetch -q origin; lg "$WT4" merge -q --no-ff --no-edit origin/main
+printf 'wip\n' > "$WT4/wip.txt"; before="$(lg "$WT4" rev-parse HEAD)"
+task_linearize projects/lin/tasks/l4.md lin-repo >/dev/null 2>&1
+assert_eq "a worktree with uncommitted changes is not rebased" "$?:$(lg "$WT4" rev-parse HEAD)" "1:$before"
+assert_ok "and its changes stay" test -f "$WT4/wip.txt"
+
+# The next box hears about a merge commit the host could not rebase away: the implementer is
+# told to rebase it off, qa to request changes for it. Every prompt says rebase, never merge.
+lead="$(merge_commits_section lead-dev projects/lin/tasks/l3.md lin-repo main)"
+assert_contains "a lead-dev on a branch with merge commits is told to rebase them away" "$lead" "## Your branch has merge commits"
+assert_contains "with the commands" "$lead" "git rebase origin/main"
+qa="$(merge_commits_section qa-reviewer projects/lin/tasks/l3.md lin-repo main)"
+assert_contains "qa on such a branch is told to request changes" "$qa" "request changes"
+assert_eq "a linear branch adds nothing to the prompt" \
+  "$(merge_commits_section lead-dev projects/lin/tasks/l2.md lin-repo main)" ""
+for f in "$REPO_DIR/harness/roles/lead-dev.md" "$REPO_DIR/harness/harness.sh"; do
+  case "$(cat "$f")" in
+    *"Merge the base in instead"*|*"merge it in instead"*) fail "$(basename "$f") still allows merging the base in" ;;
+    *) ok "$(basename "$f") no longer allows merging the base in" ;;
+  esac
+done
+assert_contains "lead-dev is told never to make a merge commit" \
+  "$(cat "$REPO_DIR/harness/roles/lead-dev.md")" 'never `git merge`'
+assert_contains "the image rebases on pull" "$(cat "$REPO_DIR/Dockerfile")" "git config --global pull.rebase true"
+assert_contains "and merges only fast-forward" "$(cat "$REPO_DIR/Dockerfile")" "git config --global merge.ff only"
+assert_contains "and boxes may not update a PR branch on GitHub" "$(cat "$REPO_DIR/settings.json")" '"Bash(gh pr update-branch:*)"'
+
 summary

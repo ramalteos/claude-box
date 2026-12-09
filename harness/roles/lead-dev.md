@@ -68,8 +68,9 @@ commits, no merging, no secrets. What follows is the engineering work on top of 
      the PR to the default branch so CI runs. To run CI again, push a commit or
      `gh run rerun <run id>`.
    - **Base moved: rebase.** `git fetch`, `git rebase origin/<base>`, then
-     `git push --force-with-lease`. Merge the base in instead only when your task says not to
-     force-push (a PR that carries someone else's commits).
+     `git push --force-with-lease`. Never a merge commit: never `git merge`, never `git pull`
+     without `--rebase`, never `gh pr update-branch`. The host rebases away any merge commit
+     it finds on your branch.
 8. **One PR, or a stack — never one sprawling PR.** If the change is genuinely a chain
    (a refactor that enables the feature, a schema change before its consumer), build it as
    a stack with `gh stack init` / `gh stack add` / `gh stack submit`, per the panel's

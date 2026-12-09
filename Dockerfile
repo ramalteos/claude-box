@@ -180,12 +180,16 @@ RUN printf '%s\n' \
 #  pre-push    — a protected branch takes changes through a pull request. The roles are
 #    told to open one and the policy layer denies `gh pr merge`, but neither stops
 #    `git push origin main`; this does.
+#  pull.rebase, merge.ff — a task branch takes its base by rebasing, never by a merge
+#    commit: a plain `git pull` rebases and `git merge` refuses anything but a fast-forward.
 COPY githooks/pre-commit githooks/pre-push /usr/local/share/claude-box/githooks/
 RUN chmod +x /usr/local/share/claude-box/githooks/pre-commit \
               /usr/local/share/claude-box/githooks/pre-push \
  && git config --global --add safe.directory '*' \
  && git config --global core.hooksPath /usr/local/share/claude-box/githooks \
- && git config --global init.defaultBranch main
+ && git config --global init.defaultBranch main \
+ && git config --global pull.rebase true \
+ && git config --global merge.ff only
 
 # Keep ALL Claude config + credentials under one dir so a single bind-mount
 # persists the login across container restarts (decoupled from the host).
