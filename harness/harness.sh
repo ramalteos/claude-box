@@ -3412,18 +3412,46 @@ _jira_close_done() {
   prefix="$(cfg jira.connector claude_ai_Atlassian_Rovo)"
   max="${CLAUDE_BOX_JIRA_MAX_TRIES:-3}";  case "$max" in (''|*[!0-9]*|0) max=3 ;; esac
   batch="${CLAUDE_BOX_JIRA_BATCH:-8}";    case "$batch" in (''|*[!0-9]*|0) batch=8 ;; esac
+  # One pass at a time per panel: a tick and `harness do` would otherwise both run it. The lock
+  # holds the pid of the process running the pass; a dead holder's lock is taken over.
+  local state="$INSTANCE_STATE/jira" lock holder
+  lock="$state/lock"
+  mkdir -p "$state" 2>/dev/null || return 0
+  if ! mkdir "$lock" 2>/dev/null; then
+    holder="$(cat "$lock/pid" 2>/dev/null)"
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+      note "Jira: another pass is running (pid $holder) — leaving it to that one"
+      return 0
+    fi
+    rm -rf "$lock"; mkdir "$lock" 2>/dev/null || return 0
+  fi
+  # This subshell's own pid (bash 3.2 has no BASHPID): a pass that dies leaves a lock whose
+  # holder is gone, even while the `harness loop` that ran it lives on.
+  sh -c 'echo "$PPID"' > "$lock/pid"
+  # Expanded now: `lock` is local and gone by the time the subshell exits.
+  trap "rm -rf $(printf '%q' "$lock")" EXIT
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/claude-box-jira.XXXXXX")" || return 0
   python3 "$HARNESS_DIR/jira_close.py" pending "$INSTANCE" "${scope#/}" "$max" "$batch" > "$tmp/pending" 2>/dev/null
-  if [ ! -s "$tmp/pending" ]; then rm -rf "$tmp"; return 0; fi
+  grep '^skip' "$tmp/pending" > "$tmp/skips"; jira_apply "$tmp/skips" "$max"
+  if ! grep -qE '^(story|epic)' "$tmp/pending"; then rm -rf "$tmp"; return 0; fi
+  # Three failed runs in a row (no login, no network, no readable report) pause it for an hour
+  # rather than spending a run every pass.
+  local fails=0 since=0 now; now="$(date +%s)"
+  read -r fails since < "$state/run-failures" 2>/dev/null || true
+  case "$fails$since" in (*[!0-9]*) fails=0 since=0 ;; esac
+  if [ "${fails:-0}" -ge 3 ] && [ $(( now - ${since:-0} )) -lt 3600 ]; then
+    note "Jira: paused for $(( (3600 - (now - since)) / 60 + 1 )) min after $fails failed runs in a row"
+    rm -rf "$tmp"; return 0
+  fi
   for t in $JIRA_TOOLS; do tools="${tools:+$tools,}mcp__${prefix}__$t"; done
   mkdir "$tmp/cwd"
-  note "Jira: closing what is done ($(grep -c '' "$tmp/pending") pending)"
+  note "Jira: closing what is done ($(grep -cE '^(story|epic)' "$tmp/pending") pending)"
   # Your settings load (the connector comes with them), so every other MCP server you have would
   # load too: they are listed first, from the CLI's start-up line, and left out of the run.
   local bin="${CLAUDE_BOX_HOST_CLAUDE:-claude}" model="${CLAUDE_BOX_JIRA_MODEL:-haiku}" rc=0 others=""
   local base=(-p --model "$model" --tools "" --permission-mode dontAsk --disable-slash-commands --no-session-persistence)
   others="$(python3 "$HARNESS_DIR/jira_close.py" others "$prefix" "$JIRA_TOOLS" 60 "$tmp/cwd" -- \
-              "$bin" "${base[@]}" --output-format stream-json --verbose 2>/dev/null)" || rc=$?
+              "$bin" "${base[@]}" --output-format stream-json --verbose 2>"$tmp/others.err")" || rc=$?
   if [ "$rc" -eq 0 ]; then
     local drop=()
     [ -n "$others" ] && drop=(--disallowedTools "$others")
@@ -3439,6 +3467,7 @@ _jira_close_done() {
     case "$rc" in
       (3)   t="the Atlassian connector ($prefix) is not connected in Claude Code on this Mac" ;;
       (124) t="timed out" ;;
+      (125) t="the host Claude stopped before it started: $(tail -n 1 "$tmp/others.err" 2>/dev/null)" ;;
       (127) t="no Claude CLI on the host" ;;
       (*)   t="the host Claude exited $rc" ;;
     esac
@@ -3446,6 +3475,11 @@ _jira_close_done() {
   else
     python3 "$HARNESS_DIR/jira_close.py" parse "$tmp/pending" < "$tmp/out" > "$tmp/parsed" 2>/dev/null \
       || printf 'run-failed\tthe report could not be read\n' > "$tmp/parsed"
+  fi
+  if grep -q '^run-failed' "$tmp/parsed"; then
+    printf '%s %s\n' "$(( ${fails:-0} + 1 ))" "$now" > "$state/run-failures"
+  else
+    rm -f "$state/run-failures"
   fi
   jira_apply "$tmp/parsed" "$max"
   rm -rf "$tmp"
@@ -3457,6 +3491,11 @@ jira_apply() {  # <parsed records> <max tries>
   today="$(date -u +%Y-%m-%d)"
   while IFS="$(printf '\t')" read -r kind a b c d; do
     case "$kind" in
+      (skip)  # a=task b=the jira: value
+        [ -f "$INSTANCE/$a" ] || continue
+        set_task_field "$INSTANCE/$a" jira_close_skipped "$b"
+        task_append_note "$INSTANCE/$a" "- host $today: \`jira: $b\` is not one Jira key — set it to one key such as DPT-1234 to have the story closed"
+        note "  $a: jira: is not one Jira key ($b)" ;;
       (issue)  # a=task b=key c=result d=reason
         doc="$INSTANCE/$a"
         [ -f "$doc" ] || continue  # moved or deleted while the run worked
@@ -3481,7 +3520,12 @@ jira_apply() {  # <parsed records> <max tries>
                 task_append_note "$INSTANCE/$project" "- host $today: epic $a is Done in Jira and every task here is done or cancelled — done"
               fi ;;
             (open)   set_task_field "$INSTANCE/$project" jira_epic_tries 0 ;;
-            (*)      set_task_field "$INSTANCE/$project" jira_epic_tries "$(( ${tries:-0} + 1 ))" ;;
+            (*)
+              # Stops counting at the limit, and asks a human once, when it gets there.
+              [ "${tries:-0}" -ge "$max" ] && continue
+              set_task_field "$INSTANCE/$project" jira_epic_tries "$(( ${tries:-0} + 1 ))"
+              [ $(( ${tries:-0} + 1 )) -ge "$max" ] && task_append_note "$INSTANCE/$project" \
+                "- host $today: could not check Jira epic $a after $max tries — close it by hand once everything under it is Done" ;;
           esac
         done < <(python3 "$HARNESS_DIR/jira_close.py" projects "$INSTANCE" "$a" 2>/dev/null)
         case "$b" in

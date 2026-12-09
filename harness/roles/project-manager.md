@@ -29,7 +29,8 @@ of every non-terminal task:
 
 - `in-review` tasks: is the PR merged, closed, or waiting? `gh pr view <url> --json state,mergedAt,reviewDecision`
 - if `jira.enabled`: does each task's `jira:` issue reflect the task's real status? Transition
-  what has drifted, and comment where a human would otherwise have to ask
+  what has drifted, and comment where a human would otherwise have to ask. Not to Done:
+  the host closes a `done` task's story, and the epic once everything under it is Done
 - `in-progress` tasks: does the branch exist? Has it been pushed? Is there a PR yet?
 - Tasks whose box died: no commits, no PR, `x-workflow: in-progress` — those are stalled,
   not working.

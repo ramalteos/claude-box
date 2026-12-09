@@ -27,8 +27,11 @@ doc projects/demo/tasks/t7.md "type: Task" "title: Seven" "x-workflow: done" "ji
 doc projects/other/project.md "type: Project" "title: Other" "x-workflow: active" "jira_epic: DPT-20" 'jira_epic_tries: "1"'
 
 pending="$(python3 "$J" pending "$INST" projects 3 2>&1)"
-assert_eq "only done tasks with one bare key and tries left are pending" \
-  "$(printf '%s\n' "$pending" | grep '^story')" "story${TAB}projects/demo/tasks/t1.md${TAB}DPT-1${TAB}DPT-10${TAB}0"
+assert_eq "only done tasks with a key and tries left are pending, a lowercase key read as its key" \
+  "$(printf '%s\n' "$pending" | grep '^story')" "story${TAB}projects/demo/tasks/t1.md${TAB}DPT-1${TAB}DPT-10${TAB}0
+story${TAB}projects/demo/tasks/t5.md${TAB}DPT-5${TAB}DPT-10${TAB}0"
+assert_eq "a value that names no key is pending a note" "$(printf '%s\n' "$pending" | grep '^skip')" \
+  "skip${TAB}projects/demo/tasks/t4.md${TAB}https://x/DPT-4"
 assert_eq "an epic whose last check failed is pending again" \
   "$(printf '%s\n' "$pending" | grep '^epic')" "epic${TAB}DPT-20${TAB}1"
 assert_eq "a task path scopes it to that task" "$(python3 "$J" pending "$INST" projects/demo/tasks/t3.md 3 2>&1)" ""
@@ -47,7 +50,7 @@ report() {  # report <json report> — as `claude -p --output-format json` print
 parsed="$(report '{"issues": [{"key": "DPT-1", "result": "closed"}, {"key": "DPT-99", "result": "closed"}],
                    "epics": [{"key": "DPT-10", "result": "open", "open": ["DPT-3"]}]}' \
           | python3 "$J" parse "$SANDBOX/pending.tsv" 2>&1)"
-assert_eq "a closed story is reported closed" "$(printf '%s\n' "$parsed" | grep '^issue')" \
+assert_eq "a closed story is reported closed" "$(printf '%s\n' "$parsed" | grep '^issue.*t1.md')" \
   "issue${TAB}projects/demo/tasks/t1.md${TAB}DPT-1${TAB}closed${TAB}"
 assert_eq "an unrequested key is ignored" "$(printf '%s\n' "$parsed" | grep -c 'DPT-99')" "0"
 assert_eq "an open epic carries what is open" "$(printf '%s\n' "$parsed" | grep "^epic${TAB}DPT-10")" \
@@ -56,7 +59,7 @@ assert_eq "an epic left out of the report failed" "$(printf '%s\n' "$parsed" | g
   "epic${TAB}DPT-20${TAB}failed${TAB}"
 
 parsed="$(report '{"issues": [{"key": "DPT-1", "result": "maybe"}], "epics": []}' | python3 "$J" parse "$SANDBOX/pending.tsv" 2>&1)"
-assert_eq "a result outside the set is a failure" "$(printf '%s\n' "$parsed" | grep '^issue' | cut -f1-4)" \
+assert_eq "a result outside the set is a failure" "$(printf '%s\n' "$parsed" | grep '^issue.*t1.md' | cut -f1-4)" \
   "issue${TAB}projects/demo/tasks/t1.md${TAB}DPT-1${TAB}failed"
 
 parsed="$(printf 'not json\n' | python3 "$J" parse "$SANDBOX/pending.tsv" 2>&1)"
@@ -100,6 +103,7 @@ cat > "$SANDBOX/claude" <<'FAKE'
 case " $* " in
   *" stream-json "*)
     printf '[%s]\n' "$@" > "$SANDBOX/claude.init.argv"
+    if [ -n "${FAKE_INIT_FAIL:-}" ]; then echo "Not logged in · Please run /login" >&2; exit 1; fi
     tools="$(cat "$SANDBOX/claude.tools" 2>/dev/null || { for t in getJiraIssue getTransitionsForJiraIssue transitionJiraIssue \
                searchJiraIssuesUsingJql getAccessibleAtlassianResources; do printf 'mcp__claude_ai_Atlassian_Rovo__%s ' "$t"; done
              echo mcp__datadog-mcp__search mcp__blender__render Bash; })"
@@ -115,7 +119,7 @@ FAKE
 chmod +x "$SANDBOX/claude"
 export SANDBOX CLAUDE_BOX_HOST_CLAUDE="$SANDBOX/claude"
 canned() { report "$1" > "$SANDBOX/claude.out"; }
-fresh() { rm -rf "$INST/projects" "$SANDBOX/claude.argv" "$SANDBOX/claude.stdin"; }
+fresh() { rm -rf "$INST/projects" "$SANDBOX/claude.argv" "$SANDBOX/claude.stdin" "$INSTANCE_STATE/jira"; }
 notes() { cat "$INST/$1"; }
 
 fresh
@@ -283,5 +287,95 @@ canned '{"issues": [{"key": "DPT-2", "result": "failed", "reason": "x"}], "epics
 out="$(FAKE_CLAUDE_RM="$INST/projects/demo/tasks/t2.md" bash -c 'CLAUDE_BOX_SOURCE_ONLY=1 . "$1"; set -euo pipefail; resolve_instance "$2" >/dev/null 2>&1
   jira_close_done projects 2>/dev/null; echo carried-on' _ "$REPO_DIR/claude-box" "$INST" 2>&1)"
 assert_contains "nor does a task moved away during the run" "$out" "carried-on"
+
+# --- the rest of the review's list ------------------------------------------------------------
+# A key written as a Jira link or in lowercase is still the key.
+fresh
+doc projects/demo/tasks/u1.md "type: Task" "title: U1" "x-workflow: done" "jira: https://versicorp.atlassian.net/browse/DPT-44"
+assert_eq "a Jira link is read as its key" "$(python3 "$J" pending "$INST" projects 3 | grep '^story' | cut -f3)" "DPT-44"
+
+# A jira: value that names no single key is said once, not skipped in silence forever.
+fresh
+doc projects/demo/tasks/u2.md "type: Task" "title: U2" "x-workflow: done" "jira: DPT-1, DPT-2"
+jira_close_done projects 2>/dev/null
+jira_close_done projects 2>/dev/null
+assert_eq "a jira value with no single key is said once" \
+  "$(grep -c 'not one Jira key' "$INST/projects/demo/tasks/u2.md"):$(test -e "$SANDBOX/claude.argv" && echo ran || echo none)" "1:none"
+
+# An issue already Done is recorded the same as one this run closed.
+fresh
+doc projects/demo/tasks/u3.md "type: Task" "title: U3" "x-workflow: done" "jira: DPT-3"
+canned '{"issues": [{"key": "DPT-3", "result": "already"}], "epics": []}'
+jira_close_done projects 2>"$SANDBOX/jira.err"
+assert_eq "an issue already Done is recorded closed" "$(task_field "$INST/projects/demo/tasks/u3.md" jira_closed)" "$TODAY"
+assert_contains "and the run says so" "$(cat "$SANDBOX/jira.err")" "was already Done"
+
+# An epic that runs out of tries asks a human, once, and stops counting.
+fresh
+doc projects/demo/project.md "type: Project" "title: Demo" "x-workflow: active" "jira_epic: DPT-10" 'jira_epic_tries: "2"'
+doc projects/demo/tasks/u4.md "type: Task" "title: U4" "x-workflow: done" "jira: DPT-4"
+doc projects/demo/tasks/u5.md "type: Task" "title: U5" "x-workflow: done" "jira: DPT-5"
+canned '{"issues": [{"key": "DPT-4", "result": "closed"}], "epics": [{"key": "DPT-10", "result": "failed", "open": []}]}'
+CLAUDE_BOX_JIRA_BATCH=1 jira_close_done projects 2>/dev/null
+canned '{"issues": [{"key": "DPT-5", "result": "closed"}], "epics": [{"key": "DPT-10", "result": "failed", "open": []}]}'
+CLAUDE_BOX_JIRA_BATCH=1 jira_close_done projects 2>/dev/null
+assert_eq "an epic out of tries asks a human once and stops counting" \
+  "$(task_field "$INST/projects/demo/project.md" jira_epic_tries):$(grep -c 'close it by hand' "$INST/projects/demo/project.md")" "3:1"
+
+# A CLI that stops before it starts says why, rather than "timed out".
+fresh
+doc projects/demo/tasks/u6.md "type: Task" "title: U6" "x-workflow: done" "jira: DPT-6"
+FAKE_INIT_FAIL=1 jira_close_done projects 2>"$SANDBOX/jira.err"
+err="$(cat "$SANDBOX/jira.err")"
+assert_contains "a CLI that stops before it starts says why" "$err" "Not logged in"
+case "$err" in *"timed out"*) fail "and not that it timed out" ;; *) ok "and not that it timed out" ;; esac
+
+# The start-up look ends the CLI the way a terminal would: its own end-of-session hooks run, and
+# nothing it started is left behind.
+cat > "$SANDBOX/claude-term" <<'FAKE'
+#!/usr/bin/env bash
+sleep 30 & echo $! > "$SANDBOX/child.pid"
+trap 'echo ended > "$SANDBOX/ended"; exit 0' TERM
+python3 -c 'import json; print(json.dumps({"type": "system", "subtype": "init", "tools": ["mcp__p__a"]}), flush=True)'
+while :; do sleep 1; done
+FAKE
+chmod +x "$SANDBOX/claude-term"; rm -f "$SANDBOX/ended" "$SANDBOX/child.pid"
+python3 "$J" others p "a" 20 "$SANDBOX" -- "$SANDBOX/claude-term" >/dev/null 2>&1
+sleep 1
+assert_eq "the start-up look lets the CLI end its session" "$(cat "$SANDBOX/ended" 2>/dev/null)" "ended"
+assert_eq "and leaves nothing it started running" \
+  "$(kill -0 "$(cat "$SANDBOX/child.pid" 2>/dev/null || echo 999999)" 2>/dev/null && echo alive || echo gone)" "gone"
+
+# One pass at a time per panel: a tick and harness do never run it together.
+fresh
+doc projects/demo/tasks/u7.md "type: Task" "title: U7" "x-workflow: done" "jira: DPT-7"
+canned '{"issues": [{"key": "DPT-7", "result": "closed"}], "epics": []}'
+sleep 30 & holder=$!
+mkdir -p "$INSTANCE_STATE/jira/lock"; echo "$holder" > "$INSTANCE_STATE/jira/lock/pid"
+rm -f "$SANDBOX/claude.init.argv"
+jira_close_done projects 2>/dev/null
+assert_eq "a pass waits out another one running" "$(test -e "$SANDBOX/claude.init.argv" && echo ran || echo none)" "none"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+jira_close_done projects 2>/dev/null
+assert_eq "and takes over a lock its holder left behind" \
+  "$(task_field "$INST/projects/demo/tasks/u7.md" jira_closed):$(test -e "$INSTANCE_STATE/jira/lock" && echo held || echo free)" "$TODAY:free"
+
+# A run that keeps failing pauses for an hour after three in a row, instead of every pass.
+fresh; rm -rf "$INSTANCE_STATE/jira"
+doc projects/demo/tasks/u8.md "type: Task" "title: U8" "x-workflow: done" "jira: DPT-8"
+for i in 1 2 3; do FAKE_CLAUDE_EXIT=1 jira_close_done projects 2>/dev/null; done
+rm -f "$SANDBOX/claude.init.argv"
+FAKE_CLAUDE_EXIT=1 jira_close_done projects 2>"$SANDBOX/jira.err"
+assert_eq "three failed runs in a row pause the next" "$(test -e "$SANDBOX/claude.init.argv" && echo ran || echo none)" "none"
+assert_contains "and say for how long" "$(cat "$SANDBOX/jira.err")" "paused"
+printf '3 %s\n' "$(( $(date +%s) - 7200 ))" > "$INSTANCE_STATE/jira/run-failures"
+canned '{"issues": [{"key": "DPT-8", "result": "closed"}], "epics": []}'
+jira_close_done projects 2>/dev/null
+assert_eq "an hour later it runs, and a good run clears the count" \
+  "$(task_field "$INST/projects/demo/tasks/u8.md" jira_closed):$(test -e "$INSTANCE_STATE/jira/run-failures" && echo kept || echo cleared)" "$TODAY:cleared"
+
+# The docs say who writes what.
+assert_ok "the schema lists the host's Jira fields" bash -c 'grep -q "^jira_closed:" "$1" && grep -q "^jira_epic_closed:" "$1"' _ "$REPO_DIR/harness/template/SCHEMA.md"
+assert_ok "the project-manager leaves Done to the host" grep -q "the host closes" "$REPO_DIR/harness/roles/project-manager.md"
 
 summary

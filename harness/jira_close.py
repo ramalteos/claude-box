@@ -29,7 +29,9 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
+import tempfile
 import sys
 import threading
 
@@ -43,6 +45,18 @@ EPIC_RESULTS = ("closed", "already", "open", "failed")
 
 def _key(value) -> str:
     return value.strip() if isinstance(value, str) and KEY.match(value.strip()) else ""
+
+
+BROWSE = re.compile(r"/browse/([A-Za-z][A-Za-z0-9]+-[0-9]+)(?:[/?#]|$)")
+
+
+def _task_key(value) -> str:
+    """A task's `jira:` as one key: a bare key in any case, or a Jira /browse/ link."""
+    text = value.strip() if isinstance(value, str) else ""
+    if KEY.match(text.upper()):
+        return text.upper()
+    found = BROWSE.findall(text)
+    return found[0].upper() if len(found) == 1 else ""
 
 
 def _tries(value) -> int:
@@ -83,13 +97,17 @@ def _projects(instance: str):
 
 def pending(instance: str, scope: str, max_tries: int, batch: int = 8) -> list[str]:
     """At most `batch` stories a pass: a run that times out loses its whole report."""
-    out = []
+    out, skips = [], []
     for path in _docs(os.path.join(instance, scope)):
         fields = okf.read(path).fields
         if fields.get("type") != "Task" or fields.get("x-workflow") != "done":
             continue
-        key = _key(fields.get("jira"))
+        key = _task_key(fields.get("jira"))
         tries = _tries(fields.get("jira_close_tries"))
+        raw = _clean(fields.get("jira"))
+        if not key and raw and str(fields.get("jira_close_skipped") or "") != raw:
+            # Said once, in the task's notes; said again only if the value changes.
+            skips.append(f"skip\t{os.path.relpath(path, instance)}\t{raw}")
         if not key or fields.get("jira_closed") or tries >= max_tries:
             continue
         project = _project_of(path)
@@ -107,7 +125,7 @@ def pending(instance: str, scope: str, max_tries: int, batch: int = 8) -> list[s
         if epic and not fields.get("jira_epic_closed") and 0 < tries < max_tries:
             epics[epic] = max(tries, epics.get(epic, 0))
     out += [f"epic\t{epic}\t{tries}" for epic, tries in sorted(epics.items())]
-    return out
+    return out + skips
 
 
 def _read_pending(lines) -> tuple[list, list]:
@@ -176,12 +194,15 @@ def others(prefix: str, required: list[str], secs: int, cwd: str, argv: list[str
     schemas, so each server left in costs its whole tool list on every turn: with all of yours
     loaded a run cost $0.31, with only the connector $0.003. The CLI is stopped at its init line,
     before it asks a model anything."""
+    err = tempfile.TemporaryFile(mode="w+")
     try:
+        # Its own process group, so what the CLI starts (stdio MCP servers) ends with it.
         proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True)
+                                stderr=err, text=True, start_new_session=True)
     except FileNotFoundError:
         return 127, ""
-    timer = threading.Timer(secs, proc.kill)
+    timed_out = []
+    timer = threading.Timer(secs, lambda: (timed_out.append(True), _stop(proc, 0)))
     timer.start()
     tools = None
     try:
@@ -199,9 +220,14 @@ def others(prefix: str, required: list[str], secs: int, cwd: str, argv: list[str
         pass
     finally:
         timer.cancel()
-        proc.kill()
-        proc.wait()
+        # Ended the way a terminal ends it: SIGTERM first, so its end-of-session hooks run.
+        _stop(proc, 3)
     if tools is None:
+        if not timed_out:
+            err.seek(0)
+            last = [line for line in err.read().splitlines() if line.strip()]
+            sys.stderr.write(_clean(last[-1] if last else f"exit {proc.returncode}") + "\n")
+            return 125, ""  # it stopped before it started: not logged in, a bad flag
         return 124, ""
     mcp = [t for t in tools if t.startswith("mcp__") and t.count("__") >= 2]
     own = {t.split("__", 2)[2] for t in mcp if t.split("__")[1] == prefix}
@@ -212,6 +238,25 @@ def others(prefix: str, required: list[str], secs: int, cwd: str, argv: list[str
     # allow a connector write.
     unused = sorted(own - set(required))
     return 0, ",".join([f"mcp__{s}" for s in servers] + [f"mcp__{prefix}__{t}" for t in unused])
+
+
+def _stop(proc, grace: float) -> None:
+    """SIGTERM to the CLI's whole group, SIGKILL whatever is left after `grace` seconds."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, None)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=wait)
+            if sig == signal.SIGTERM:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)  # what it started and left behind
+                except (ProcessLookupError, PermissionError):
+                    pass
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def _batch_keys(pending_lines) -> set:

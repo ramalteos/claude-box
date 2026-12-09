@@ -541,7 +541,11 @@ makes sure. The story moves to a status named Done, or to the one Done-category 
 there is exactly one, never to Won't Do, Rejected or the like; anything else fails with the
 transitions it saw. A pass carries at most eight stories (`CLAUDE_BOX_JIRA_BATCH`); the rest
 go next pass. A connector that only offers to sign in counts as missing: sign in again with
-`/mcp` in Claude Code on the Mac. A story that cannot be
+`/mcp` in Claude Code on the Mac. `jira:` may hold the key in any case or a Jira `/browse/`
+link; a value that names no single key gets one note asking for one. One pass runs at a time
+per panel (a lock in the panel's state, taken over when its holder has died), and three failed
+runs in a row pause it for an hour. An epic that cannot be checked three times asks for a human
+on its project, once. A story that cannot be
 closed is retried up to three times (`jira_close_tries:`), then its note asks you to close it
 by hand. A run that fails (no `claude`, a timeout, no readable report) is retried next pass
 without spending a try. The connector's tool prefix is `jira.connector`, default

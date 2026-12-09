@@ -55,6 +55,8 @@ x-workflow: active | paused | done
 status: stable                  # derived by the host (see Lifecycle)
 target_repo: <org>/<repo>       # build only; the default for this project's tasks
 jira_epic:                      # the epic tracking this project, e.g. DPT-1200
+jira_epic_closed:               # when the host saw the epic Done in Jira — written by the HOST
+jira_epic_tries:                # failed checks of that epic — written by the HOST
 objective: /objectives/<slug>.md  # why this project exists and how we will know it worked
 generated: { by: <actor>, at: "<RFC 3339>" }   # stamped by the host
 ---
@@ -116,6 +118,9 @@ box:                            # the box working this task right now — writte
 started_at:                     # when that box started — written by the HOST
 blocked_reason:                 # one line, when the host can see why
 jira:                           # the issue tracking this task, e.g. DPT-1234
+jira_closed:                    # when the host moved that issue to Done — written by the HOST
+jira_close_tries:               # failed attempts to close it — written by the HOST
+jira_close_skipped:             # a `jira:` value that is not one key, noted once — by the HOST
 generated: { by: <actor>, at: "<RFC 3339>" }   # stamped by the host
 ---
 ```
