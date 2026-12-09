@@ -254,6 +254,17 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-3); font-weight: 600; padding: 6px 10px; }
 td { padding: 8px 10px; border-top: 1px solid var(--line); vertical-align: top; }
 tr:hover td { background: var(--panel-2); }
+/* The PR the harness is on right now: found at a glance, not by reading every row. */
+tr.now td { background: color-mix(in srgb, var(--ok) 9%, transparent); }
+tr.now td:first-child { box-shadow: inset 3px 0 0 var(--ok); }
+.now-line { color: var(--ok); font-size: 12px; margin-top: 3px; }
+.task.now { box-shadow: inset 3px 0 0 var(--ok); }
+/* One project filter for the board and both PR lists. */
+.projfilter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.projfilter .label { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--ink-3); margin-right: 2px; }
+.projfilter button { padding: 3px 10px; border-radius: 999px; }
+.projfilter button.on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.projfilter .live { color: var(--ok); }
 /* Every list is bounded and scrolls INSIDE itself. Without this the page grows without
    limit — ten items per section and the whole thing becomes a scroll-hunt. */
 .scroll.tight { max-height: min(30vh, 300px); }
@@ -354,6 +365,9 @@ tr:hover td { background: var(--panel-2); }
     </details>
   </div>
 
+  <!-- Narrows the board and both PR lists to one project; remembered across reloads. -->
+  <div class="projfilter" id="projfilter"></div>
+
   <!-- The work itself. -->
   <details class="sec" id="sec-board" open>
     <summary>Board <span class="dim">— click a task for the full plan</span></summary>
@@ -409,7 +423,7 @@ tr:hover td { background: var(--panel-2); }
 </div>
 
 <script>
-const API_EXPECTED = 21;      // must match server.py's API_VERSION
+const API_EXPECTED = 22;      // must match server.py's API_VERSION
 const ACTION_TOKEN = "__ACTION_TOKEN__";
 const ACTIONS_ON = ACTION_TOKEN.length > 0;
 let notified = new Set();
@@ -480,6 +494,13 @@ function setLive(text) {
 const expandedCols = new Set();
 function toggleCol(name) {
   if (expandedCols.has(name)) expandedCols.delete(name); else expandedCols.add(name);
+  if (state) keepScroll(() => render(state));
+}
+
+// The project the board and PR lists are narrowed to ("" = all). Kept in localStorage, so a
+// reload or a tab switch shows the same project.
+function setProject(slug) {
+  store.set("project", slug || "");
   if (state) keepScroll(() => render(state));
 }
 
@@ -655,23 +676,45 @@ function render(s) {
     </tr>`).join("")}
     </tbody></table>` : `<div class="empty">No projects yet — <code>claude-box harness do "&lt;what you want&gt;"</code></div>`);
 
+  // One project filter for the board and both PR lists. A remembered project that is gone
+  // (deleted, renamed) shows everything rather than an empty page.
+  const projectNames = [...new Set(s.projects.map(p => p.slug).concat(s.tasks.map(t => t.project)))]
+    .filter(Boolean).sort();
+  const wanted = store.get("project") || "";
+  const project = projectNames.includes(wanted) ? wanted : "";
+  const inProject = (x) => !project || x.project === project;
+  const openPrs = (s.prs || []).filter(p => !p.finished);
+  const pfButton = (slug, label) => {
+    const live = s.tasks.some(t => t.working && (!slug || t.project === slug));
+    const count = openPrs.filter(p => !slug || p.project === slug).length;
+    return `<button class="${slug === project ? "on" : ""}" onclick="setProject(${jsq(slug)})"
+      title="${slug ? `show only ${esc(slug)}` : "show every project"}">${esc(label)}${
+      count ? ` <span class="dim">${count}</span>` : ""}${live ? ` <span class="live" title="being worked now">●</span>` : ""}</button>`;
+  };
+  setHTML("projfilter", projectNames.length > 1
+    ? `<span class="label">Project</span>${pfButton("", "all")}${projectNames.map(p => pfButton(p, p)).join("")}`
+    : "");
+
   // every PR, whether or not it needs you right now; merged, closed and closed-out ones are
   // history and get their own tab
-  const prs = s.prs || [];
+  const prs = (s.prs || []).filter(inProject);
   const open = prs.filter(p => !p.finished), finished = prs.filter(p => p.finished);
   n("prscount", open.length);
   n("mergedcount", finished.length);
   const ciColour = (ci) => ci === "passing" ? "var(--ok)" : ci === "failing" ? "var(--bad)"
                         : ci === "running" ? "var(--warn)" : "var(--ink-3)";
-  const prRow = (p) => `<tr style="cursor:pointer" onclick="showTask(${jsq(p.task)})">
+  const doingLine = (x) => x.working
+    ? `<div class="now-line">● ${esc(x.doing || "working")}${x.doing_since ? ` · since ${esc(ago(x.doing_since).replace(/ ago$/, ""))}` : ""}</div>` : "";
+  const prRow = (p) => `<tr class="${p.working ? "now" : ""}" style="cursor:pointer" onclick="showTask(${jsq(p.task)})">
       <td><a href="${esc(p.url || "#")}" target="_blank" rel="noopener noreferrer"
              onclick="event.stopPropagation()">#${esc(p.number ?? "?")}</a>
           ${p.draft ? `<div class="dim">draft</div>` : ""}</td>
       <td><div class="t">${esc(p.title)}</div>
-          <div class="dim mono">${esc(p.project)}/${esc(p.id)}${p.repo ? ` · ${esc(p.repo.split("/").pop())}` : ""}</div></td>
+          <div class="dim mono">${esc(p.project)}/${esc(p.id)}${p.repo ? ` · ${esc(p.repo.split("/").pop())}` : ""}</div>
+          ${doingLine(p)}</td>
       <td>${esc(p.state || "?")}
           ${!p.finished && p.merge_state && p.merge_state !== "CLEAN" ? `<div class="dim">${esc(p.merge_state.toLowerCase())}</div>` : ""}
-          ${p.working ? `<div class="chip" style="color:var(--ok)">working</div>` : ""}</td>
+</td>
       <td style="color:${ciColour(p.ci)}">${esc(p.ci === "none-ran" ? "no job ran" : (p.ci || "—"))}
           ${p.ci_detail ? `<div class="dim" style="color:var(--ink-3)">${esc(p.ci_detail)}</div>` : ""}
           ${(p.caused_here || []).length ? `<div style="color:var(--bad)">this PR: ${esc(p.caused_here.join(", "))}</div>` : ""}
@@ -695,7 +738,7 @@ function render(s) {
 
   // board
   const byStatus = {};
-  for (const t of s.tasks) (byStatus[t.status] = byStatus[t.status] || []).push(t);
+  for (const t of s.tasks.filter(inProject)) (byStatus[t.status] = byStatus[t.status] || []).push(t);
   const seen = new Set(COLUMNS);
   const cols = COLUMNS.concat(Object.keys(byStatus).filter(k => !seen.has(k)));
   setHTML("board", cols.map(col => {
@@ -704,9 +747,10 @@ function render(s) {
     return `<div class="col${folded ? " folded" : ""}" id="col-${esc(col.replace(/[^a-z0-9]+/gi, "-"))}"${
         folded ? ` onclick="toggleCol(${jsq(col)})" title="${esc(col)}: empty, click to open"` : ""}>
       <h3${!items.length && !folded ? ` onclick="toggleCol(${jsq(col)})" style="cursor:pointer" title="click to fold"` : ""}><span>${esc(col)}</span><span class="count">${items.length}</span></h3>
-      ${folded ? "" : items.map(t => `<div class="task" onclick="showTask(${jsq(t.path)})">
+      ${folded ? "" : items.map(t => `<div class="task${t.working ? " now" : ""}" onclick="showTask(${jsq(t.path)})">
         <div class="task-head"><span class="tid">${esc(t.id || "")}</span><span class="task-title">${esc(t.title || t.id)}</span></div>
         ${t.description ? `<div class="task-desc">${esc(t.description)}</div>` : ""}
+        ${t.working && t.doing ? `<div class="now-line">● ${esc(t.doing)}</div>` : ""}
         ${t.status === "blocked" && (t.blocked_reason || t.why_short)
             ? `<div class="task-note warn">blocked: ${esc(t.blocked_reason || t.why_short)}</div>`
             : t.next_action ? `<div class="task-note${t.stalled ? " warn" : ""}">${esc(t.next_action)}</div>` : ""}

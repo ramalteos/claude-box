@@ -673,6 +673,7 @@ def pull_requests(task_list: list) -> list:
                 "announced": announcement(pr.get("url") or ""),
                 "qa": task.get("qa", ""), "arch": task.get("arch", ""),
                 "status": task["status"], "working": bool(task.get("working")),
+                "doing": task.get("doing", ""), "doing_since": task.get("doing_since"),
                 "mergeable": (task.get("qa") == "approved" and not pr.get("isDraft")
                               and pr.get("ci") == "passing" and pr.get("state") == "OPEN"),
                 "files": pr.get("changedFiles"), "additions": pr.get("additions"),
@@ -681,7 +682,8 @@ def pull_requests(task_list: list) -> list:
                 "finished": (pr.get("state") in ("MERGED", "CLOSED")
                              or task["status"] in ("done", "cancelled")),
             })
-    out.sort(key=lambda r: (r["finished"], r["state"] != "OPEN", r["number"] or 0))
+    # What is being worked comes first: finding it is the first thing the list is opened for.
+    out.sort(key=lambda r: (r["finished"], not r["working"], r["state"] != "OPEN", r["number"] or 0))
     return out
 
 
@@ -1020,6 +1022,24 @@ def inflight_boxes() -> dict:
     return out
 
 
+def driving_run(task: dict) -> dict:
+    """The live `harness do` holding this task's claim (HARNESS_STATE/driving/<task key>: pid,
+    start), as {pid, since, command}; {} when no run holds it."""
+    owner = read_text(HARNESS_STATE / "driving" / task_key(task["path"]), 200).split()
+    if not owner or not owner[0].isdigit():
+        return {}
+    try:
+        command = subprocess.run(["ps", "-p", owner[0], "-o", "command="], capture_output=True,
+                                 text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        command = ""
+    # The pid alone is not enough: once that run is gone, anything can be given its number.
+    if "claude-box harness do" not in command:
+        return {}
+    since = int(owner[1]) if len(owner) > 1 and owner[1].isdigit() else None
+    return {"pid": owner[0], "since": since, "command": command}
+
+
 def other_worker(task: dict) -> str:
     """Who is working this task right now, in words, or "" when nobody is.
 
@@ -1027,19 +1047,11 @@ def other_worker(task: dict) -> str:
     on CI. Asking only about boxes started a second loop on a task a terminal run was driving,
     so its claim (HARNESS_STATE/driving/<task key>: pid, start) is asked about first."""
     key = task_key(task["path"])
-    owner = read_text(HARNESS_STATE / "driving" / key, 200).split()
-    if owner and owner[0].isdigit():
-        try:
-            command = subprocess.run(["ps", "-p", owner[0], "-o", "command="], capture_output=True,
-                                     text=True, timeout=5).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            command = ""
-        # The pid alone is not enough: once that run is gone, anything can be given its number.
-        if "claude-box harness do" in command:
-            since = (time.strftime("%H:%M", time.localtime(int(owner[1])))
-                     if len(owner) > 1 and owner[1].isdigit() else "?")
-            return "`harness do%s` (pid %s, since %s) is already driving this task" % (
-                command.split("claude-box harness do", 1)[1], owner[0], since)
+    run = driving_run(task)
+    if run:
+        since = time.strftime("%H:%M", time.localtime(run["since"])) if run["since"] else "?"
+        return "`harness do%s` (pid %s, since %s) is already driving this task" % (
+            run["command"].split("claude-box harness do", 1)[1], run["pid"], since)
     running = set(running_boxes())
     for box in (inflight_boxes().get(key, ""), task.get("box") or ""):
         if box and box in running:
@@ -1061,7 +1073,19 @@ def annotate_next_action(task_list: list) -> None:
 
     for task in task_list:
         recorded = {task.get("box") or "", inflight.get(task_key(task["path"]), "")}
-        task["working"] = bool(recorded & running)
+        boxes = sorted((recorded & running) - {""})
+        # Most of a drive has no box up: the run waits on CI and the review bots from the host.
+        # Its claim says which task it is on, so that counts as working too.
+        run = {} if boxes else driving_run(task)
+        task["working"] = bool(boxes or run)
+        if boxes:
+            task["doing"] = "%s box running" % (box_info(boxes[0])["role"] or "a")
+            task["doing_since"] = _BOX_CACHE["started"].get(boxes[0])
+        elif run:
+            task["doing"] = "harness run between boxes: waiting on CI or the review bots"
+            task["doing_since"] = run["since"]
+        else:
+            task["doing"], task["doing_since"] = "", None
         task["stalled"] = False
         task["next_action"] = ""
         task["next_command"] = ""
@@ -1351,7 +1375,7 @@ def state() -> dict:
 # A page that can ACT needs more than "it is only on localhost": any website you visit can
 # POST to 127.0.0.1 without a CORS preflight. So every write carries a token minted at
 # startup and handed to the page in its HTML — a third-party page cannot read it.
-API_VERSION = 21          # bump when the payload the page depends on changes
+API_VERSION = 22          # bump when the payload the page depends on changes
 ACTION_TOKEN = os.urandom(16).hex()
 ACTIONS_ENABLED = os.environ.get("CB_UI_ACTIONS", "0") == "1"
 # The page is read from disk on every request, but this module is not: a server started

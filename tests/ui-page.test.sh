@@ -110,6 +110,76 @@ else
   ok "board rendering checks (skipped — no node)"
 fi
 
+# --- the PR being worked stands out, and one project filter narrows every list --------------
+# Which PR the harness was on took reading every row; with several projects open the list was
+# long. The worked row is marked and says what is happening; a project filter, remembered
+# across reloads, narrows the board, the PR list and the merged list alike.
+if command -v node >/dev/null 2>&1; then
+  python3 - "$PAGE" > "$TMPDIR/filter.js" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+js = s[s.index('<script>') + 8:s.rindex('</script>')]
+print(js[:js.index('async function poll()')])
+PY
+  cat >> "$TMPDIR/filter.js" <<'JS'
+const els = {};
+const makeEl = () => ({ textContent: "", innerHTML: "", hidden: false, dataset: {},
+                        classList: { add() {}, remove() {}, contains: () => false, toggle() {} } });
+global.document = { getElementById: id => (els[id] = els[id] || makeEl()), querySelector: () => null,
+                    querySelectorAll: () => [], addEventListener(){} };
+global.window = {}; global.setInterval = () => 0;
+const saved = {};
+global.localStorage = { getItem: k => (k in saved ? saved[k] : null), setItem: (k, v) => { saved[k] = String(v); } };
+const base = { api: 22, instance: "/p", lock:{}, cap:{}, spend:{}, boxes:[], logs:[],
+               ticks:[], runs:[], timeline:[], role_stats:[], roles:[], pending:[], rejected:[],
+               memory:{global:[],repo:[],kb:{index:"",docs:[]}}, jira:{}, errors:[], attention:[] };
+const task = (project, id, status, working) => ({ path:`projects/${project}/tasks/${id}.md`, id, title:`${project} ${id}`,
+  status, project, repo:"o/r", prs:[], pr_status:[], criteria:[], questions:[], unanswered:[], depends_on:[],
+  working, doing: working ? "harness run between boxes: waiting on CI or the review bots" : "", doing_since: 1700000000 });
+const pr = (project, id, number, working, finished) => ({ task:`projects/${project}/tasks/${id}.md`, id, title:`${project} ${id}`,
+  project, repo:"o/r", number, url:`https://github.com/o/r/pull/${number}`, state: finished ? "MERGED" : "OPEN",
+  finished, working, doing: working ? "harness run between boxes: waiting on CI or the review bots" : "",
+  doing_since: 1700000000 });
+const s = { ...base,
+  projects:[{ slug:"alpha", title:"A", repo:"o/r", tasks:2, counts:{}, waiting:0 },
+            { slug:"beta", title:"B", repo:"o/r", tasks:1, counts:{}, waiting:0 }],
+  tasks:[task("alpha", "t1", "in-review", true), task("alpha", "t2", "done", false), task("beta", "t1", "in-review", false)],
+  prs:[pr("alpha", "t1", 11, true, false), pr("beta", "t1", 12, false, false), pr("alpha", "t2", 13, false, true)] };
+const bad = [];
+render(s);
+const prs = els.prs.innerHTML;
+const now = prs.match(/<tr[^>]*class="[^"]*\bnow(?![\w-])[^"]*"[^>]*>[\s\S]*?<\/tr>/);
+if (!now) bad.push("the worked PR's row is not marked");
+else {
+  if (!now[0].includes("#11")) bad.push("the marked row is not the worked PR");
+  if (!now[0].includes("waiting on CI or the review bots")) bad.push("the marked row does not say what is happening");
+}
+if ((prs.match(/<tr[^>]*\bclass="[^"]*\bnow(?![\w-])/g) || []).length !== 1) bad.push("a PR nobody works is marked");
+const bar = els.projfilter.innerHTML;
+for (const p of ["alpha", "beta"]) if (!bar.includes(p)) bad.push(`the filter has no ${p}`);
+if (!/>all\b/.test(bar)) bad.push("the filter has no way back to all projects");
+if (!prs.includes("#12")) bad.push("with no filter, the PR list hides a project");
+setProject("beta");
+if (saved.project !== "beta") bad.push("the chosen project is not remembered");
+if (els.prs.innerHTML.includes("#11") || !els.prs.innerHTML.includes("#12")) bad.push("the PR list ignores the filter");
+if (els.board.innerHTML.includes("alpha t1") || !els.board.innerHTML.includes("beta t1")) bad.push("the board ignores the filter");
+if (els.merged.innerHTML.includes("#13")) bad.push("the merged list ignores the filter");
+setProject("");
+if (!els.prs.innerHTML.includes("#11") || !els.board.innerHTML.includes("alpha t1")) bad.push("all does not bring every project back");
+saved.project = "gone";
+render(s);
+if (!els.prs.innerHTML.includes("#11")) bad.push("a remembered project that no longer exists hides everything");
+if (bad.length) { console.log("FAIL\n" + bad.join("\n")); process.exit(1); }
+console.log("OK");
+JS
+  out="$(node "$TMPDIR/filter.js" 2>&1)"
+  if [ "$out" = "OK" ]; then ok "the worked PR is marked, and one remembered project filter narrows every list"
+  else fail "the worked PR is marked, and one remembered project filter narrows every list" "$(printf '%s' "$out" | head -6)"; fi
+  rm -f "$TMPDIR/filter.js"
+else
+  ok "project filter checks (skipped — no node)"
+fi
+
 # --- every list must be bounded ------------------------------------------------
 # Sections grow with the work: eight ready tasks, forty logs, sixty activity rows. Unbounded
 # containers turn the page into a scroll-hunt, so each list scrolls inside itself.
@@ -471,6 +541,54 @@ assert_eq "a box is the working one only for the task the host recorded it on" \
 assert_eq "and a box name with its project still names its role" \
   "$(printf '%s' "$working" | sed -n 2p)" "qa-reviewer lead-dev"
 
+# Most of a task's drive has no box up: `harness do` waits on CI and the review bots from the
+# host. The page saw nobody then, so which PR was being worked was guesswork. The run's claim
+# (driving/<task key>) counts too, the row says what is happening, and it comes first.
+driven="$(python3 - "$REPO_DIR/harness/ui" <<'PY2'
+import hashlib, pathlib, subprocess, sys, tempfile, time
+sys.path.insert(0, sys.argv[1])
+import server
+inst = pathlib.Path(tempfile.mkdtemp())
+server.INSTANCE, server.HARNESS_STATE, server.SLUG = inst, inst / "state", "x"
+(inst / "state" / "inflight").mkdir(parents=True)
+(inst / "state" / "driving").mkdir(parents=True)
+def key(path):
+    stem = path.rsplit("/", 1)[-1][:-3]
+    return "%s-%s" % (stem, hashlib.sha1(path.encode()).hexdigest()[:8])
+def task(project, tid, number):
+    return {"path": "projects/%s/tasks/%s.md" % (project, tid), "id": tid, "title": tid,
+            "project": project, "status": "in-review", "unanswered": [], "box": "", "qa": "approved",
+            "pr_status": [{"number": number, "url": "https://github.com/o/r/pull/%d" % number,
+                           "state": "OPEN", "ci": "passing"}]}
+quiet, driven_t, boxed, dead = task("p1", "t1", 1), task("p2", "t5", 2), task("p3", "t2", 3), task("p4", "t3", 4)
+driver = subprocess.Popen(["bash", "-c", 'exec -a "claude-box harness do --resume" sleep 30'])
+time.sleep(0.2)
+(inst / "state" / "driving" / key(driven_t["path"])).write_text("%d 1700000000\n" % driver.pid)
+(inst / "state" / "driving" / key(dead["path"])).write_text("999999 1700000000\n")
+box = "claude-box-h-x-p3-qa-reviewer-t2"
+(inst / "state" / "inflight" / key(boxed["path"])).write_text(box + "\n")
+server.running_boxes = lambda: [box]
+tasks = [quiet, driven_t, boxed, dead]
+server.annotate_next_action(tasks)
+driver.kill(); driver.wait()
+print(" ".join("%s=%s" % (t["id"], t["working"]) for t in tasks))
+print(driven_t["doing"], "|", driven_t["doing_since"])
+print(boxed["doing"], "|", quiet["doing"], "|", dead["doing"])
+print(" ".join("#%s" % r["number"] for r in server.pull_requests(tasks)))
+row = [r for r in server.pull_requests(tasks) if r["number"] == 2][0]
+print(row["working"], row["doing"], row["doing_since"])
+PY2
+)"
+assert_eq "a task a live harness run drives is being worked, box or not; a dead claim is not" \
+  "$(printf '%s' "$driven" | sed -n 1p)" "t1=False t5=True t2=True t3=False"
+assert_eq "and says the run is waiting between boxes, since the run took the task" \
+  "$(printf '%s' "$driven" | sed -n 2p)" "harness run between boxes: waiting on CI or the review bots | 1700000000"
+assert_eq "a box says which role runs; a task nobody works says nothing" \
+  "$(printf '%s' "$driven" | sed -n 3p)" "qa-reviewer box running |  | "
+assert_eq "PRs being worked come first in the list" "$(printf '%s' "$driven" | sed -n 4p)" "#2 #3 #1 #4"
+assert_eq "and their row carries what is happening" "$(printf '%s' "$driven" | sed -n 5p)" \
+  "True harness run between boxes: waiting on CI or the review bots 1700000000"
+
 # "Review again" on a task a terminal `harness do` was driving started a second loop: that run
 # was waiting on the review bots, so no box was up and the page saw nobody. It now says who
 # works the task, and starts nothing.
@@ -546,7 +664,7 @@ assert_eq "and carried on its PR row" "$(printf '%s' "$announced" | sed -n 2p)" 
 assert_contains "the row shows it" "$html" "p.announced"
 assert_contains "as announcing while the send runs" "$html" ">announcing<"
 assert_contains "and asks you to check Slack when its send is unconfirmed" "$html" ">check Slack<"
-assert_contains "the page expects the payload that carries it" "$html" "const API_EXPECTED = 21;"
+assert_contains "the page expects the payload that carries it" "$html" "const API_EXPECTED = 22;"
 
 # --- the page must not spend the GitHub API budget --------------------------------------
 # GraphQL is 5000 points an hour per user, shared with the harness and every box. The page
