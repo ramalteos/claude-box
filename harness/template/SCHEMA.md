@@ -315,7 +315,7 @@ Status mirroring, by whoever is doing the work:
 | `in-progress` | transition to In Progress |
 | `in-review` | transition to In Review (or the nearest equivalent), comment with the PR link |
 | `blocked` | comment with the reason; flag the issue if the workflow supports it |
-| `done` | transition to Done |
+| `done` | the host transitions to Done; the epic too, once every issue under it is Done |
 | `cancelled` | close as won't do, with the reason |
 
 Access comes from the account's Atlassian connector, which is available inside every box —

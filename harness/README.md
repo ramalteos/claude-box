@@ -523,11 +523,30 @@ when it blocks), reads the available transitions rather than guessing, and never
 an issue or opens a second one. The dashboard links each task and project to Jira. Only
 the plumbing is testable without a real Jira; probe it with one cheap run first.
 
+**Closing.** The host closes what is finished. When a task is `done` (its pull requests merged,
+the project-manager's tick, or `harness done`), its story goes to Done and the task records
+`jira_closed:`. The story's epic goes to Done only when a Jira search finds no issue under it
+that is not Done, issues created outside the panel included. The projects carrying that epic
+then record `jira_epic_closed:`, and each one whose tasks are all done or cancelled goes to
+`done`. This runs at the start of `harness do --resume`, right after a merge moves a task to
+done, and after the project-manager's tick. It is one `claude -p` run on the host per pass, on
+Haiku, with no built-in tools and only the connector's issue, transition, search and site
+tools. It needs your Claude Code logged in with the Atlassian connector. A story that cannot be
+closed is retried up to three times (`jira_close_tries:`), then its note asks you to close it
+by hand. A run that fails (no `claude`, a timeout, no readable report) is retried next pass
+without spending a try. The connector's tool prefix is `jira.connector`, default
+`claude_ai_Atlassian_Rovo`. The connector runs on Atlassian's deprecated v1 endpoint, which
+ends 2027-03-01, and re-adding the connector may change that prefix.
+
 ## Knobs
 
 | Env var | Default | What it does |
 | --- | --- | --- |
 | `CLAUDE_BOX_PANEL` | | the panel, when not given as an argument |
+| `CLAUDE_BOX_HOST_CLAUDE` | `claude` | the Claude CLI the host closes Jira issues with |
+| `CLAUDE_BOX_JIRA_MODEL` | `haiku` | its model |
+| `CLAUDE_BOX_JIRA_TIMEOUT` | `300` | seconds before that run is given up and retried next pass |
+| `CLAUDE_BOX_JIRA_MAX_TRIES` | `3` | tries per story or epic before a human is asked |
 | `CLAUDE_BOX_ROLE_TIMEOUT` | `2700` | seconds before a wedged box is stopped |
 | `CLAUDE_BOX_STALL_TIMEOUT` | `420` | seconds of silence before a box counts as stuck; `0` disables |
 | `CLAUDE_BOX_TASK_ATTEMPTS` | `3` | timeouts before a task blocks |

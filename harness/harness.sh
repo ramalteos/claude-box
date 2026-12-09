@@ -1900,6 +1900,8 @@ tick_body() {
     status_snapshot > "$snap_mid"
     revert_promotions "$snap_pre" "$snap_mid" project-manager
     verdict_guard "$verdicts_pre" "$owners" project-manager
+    # The project-manager marks merged work done; Jira follows it here.
+    jira_close_done projects
   fi
 
   # 1b. Autonomy, if you enabled it. Promotion happens BEFORE the intents are read, so
@@ -3389,6 +3391,85 @@ reflect_merged() {  # <doc>
   return 0
 }
 
+# A done task's Jira story goes to Done, and its epic once every issue under it is Done in Jira
+# (issues created outside the panel included). The host's Claude does it, with the Atlassian
+# connector your Claude Code already has and nothing else: no built-in tool, no box, no token.
+# One run per pass for everything pending; none when nothing is. A run that fails spends no try,
+# so a login or network hiccup is simply retried next pass. Never stops the caller: always 0.
+JIRA_TOOLS="getJiraIssue getTransitionsForJiraIssue transitionJiraIssue searchJiraIssuesUsingJql getAccessibleAtlassianResources"
+jira_close_done() {  # <scope> — a task path or projects[/<p>], relative to the panel
+  local scope="${1:-projects}" site prefix max tmp tools="" t
+  case "$(cfg jira.enabled false)" in (True|true) ;; (*) return 0 ;; esac
+  site="$(cfg jira.site "")"
+  printf '%s' "$site" | grep -Eq '^[a-z0-9.-]+$' || return 0
+  prefix="$(cfg jira.connector claude_ai_Atlassian_Rovo)"
+  max="${CLAUDE_BOX_JIRA_MAX_TRIES:-3}"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/claude-box-jira.XXXXXX")" || return 0
+  python3 "$HARNESS_DIR/jira_close.py" pending "$INSTANCE" "${scope#/}" "$max" > "$tmp/pending" 2>/dev/null
+  if [ ! -s "$tmp/pending" ]; then rm -rf "$tmp"; return 0; fi
+  for t in $JIRA_TOOLS; do tools="${tools:+$tools,}mcp__${prefix}__$t"; done
+  mkdir "$tmp/cwd"
+  note "Jira: closing what is done ($(grep -c '' "$tmp/pending") pending)"
+  local rc=0
+  python3 "$HARNESS_DIR/jira_close.py" prompt "$site" < "$tmp/pending" \
+    | python3 "$HARNESS_DIR/jira_close.py" exec "${CLAUDE_BOX_JIRA_TIMEOUT:-300}" "$tmp/cwd" -- \
+        "${CLAUDE_BOX_HOST_CLAUDE:-claude}" -p --model "${CLAUDE_BOX_JIRA_MODEL:-haiku}" \
+        --output-format json --tools "" --allowedTools "$tools" --permission-mode dontAsk \
+        --setting-sources project,local --disable-slash-commands --no-session-persistence \
+        > "$tmp/out" 2>/dev/null || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    case "$rc" in (124) t="timed out" ;; (127) t="no Claude CLI on the host" ;; (*) t="the host Claude exited $rc" ;; esac
+    printf 'run-failed\t%s\n' "$t" > "$tmp/parsed"
+  else
+    python3 "$HARNESS_DIR/jira_close.py" parse "$tmp/pending" < "$tmp/out" > "$tmp/parsed" 2>/dev/null \
+      || printf 'run-failed\tthe report could not be read\n' > "$tmp/parsed"
+  fi
+  jira_apply "$tmp/parsed" "$max"
+  rm -rf "$tmp"
+  return 0
+}
+
+jira_apply() {  # <parsed records> <max tries>
+  local max="$2" kind a b c d today doc n project terminal tries
+  today="$(date -u +%Y-%m-%d)"
+  while IFS="$(printf '\t')" read -r kind a b c d; do
+    case "$kind" in
+      (issue)  # a=task b=key c=result d=reason
+        doc="$INSTANCE/$a"
+        case "$c" in
+          (closed|already)
+            set_task_field "$doc" jira_closed "$today"
+            note "  $a: Jira $b $([ "$c" = closed ] && echo 'moved to Done' || echo 'was already Done')" ;;
+          (*)
+            n=$(( $(task_field "$doc" jira_close_tries | tr -cd '0-9' | sed 's/^$/0/') + 1 ))
+            set_task_field "$doc" jira_close_tries "$n"
+            task_append_note "$doc" "- host $today: could not close Jira $b — ${d:-no reason given} (try $n of $max)$([ "$n" -ge "$max" ] && echo ' — close it by hand')"
+            note "  $a: could not close Jira $b — ${d:-no reason given}" ;;
+        esac ;;
+      (epic)  # a=epic b=result c=open keys
+        while IFS="$(printf '\t')" read -r project terminal tries; do
+          [ -n "$project" ] || continue
+          case "$b" in
+            (closed|already)
+              set_task_field "$INSTANCE/$project" jira_epic_closed "$today"
+              if [ "$terminal" = 1 ] && [ "$(task_status "$INSTANCE/$project")" != done ]; then
+                set_workflow "$INSTANCE/$project" done
+                task_append_note "$INSTANCE/$project" "- host $today: epic $a is Done in Jira and every task here is done or cancelled — done"
+              fi ;;
+            (open)   set_task_field "$INSTANCE/$project" jira_epic_tries 0 ;;
+            (*)      set_task_field "$INSTANCE/$project" jira_epic_tries "$(( ${tries:-0} + 1 ))" ;;
+          esac
+        done < <(python3 "$HARNESS_DIR/jira_close.py" projects "$INSTANCE" "$a" 2>/dev/null)
+        case "$b" in
+          (closed|already) note "  Jira epic $a is Done" ;;
+          (open)   note "  Jira epic $a stays open: ${c:-issues under it are not Done}" ;;
+          (*)      note "  could not check Jira epic $a — will try again" ;;
+        esac ;;
+      (run-failed) note "Jira: $a — will try again next pass" ;;
+    esac
+  done < "$1"
+}
+
 board_normalise() {
   local scope="$1" t doc prs reason
   clear_dead_box_markers
@@ -3426,6 +3507,7 @@ board_normalise() {
       note "  $t: blocked with no reason — recorded as unexplained, resume will retry it"
     fi
   done <<< "$(cd "$INSTANCE" && find "$scope" -type f -name '*.md' -path '*/tasks/*' 2>/dev/null | sort)"
+  jira_close_done "$scope"
   return 0
 }
 
@@ -4850,7 +4932,7 @@ $(review_message "$findings" "$role")"
       local st; st="$(task_status "$doc")"
       [ "$st" = in-review ] || break
       # Merged while this run worked on it (you merge, the bots were still being waited on).
-      if reflect_merged "$doc"; then break; fi
+      if reflect_merged "$doc"; then jira_close_done "$t"; break; fi
       # A question put to you is not work lead-dev can do, and reviewing the same pull request
       # again only repeats it: one PR collected nine identical rounds, qa and lead-dev handing an
       # unanswered question back and forth. Nothing is reviewed until you answer; the next

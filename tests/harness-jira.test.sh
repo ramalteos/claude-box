@@ -79,4 +79,106 @@ assert_eq "projects lists every project on an epic" "$(python3 "$J" projects "$I
   "projects/demo/project.md${TAB}0${TAB}0
 projects/demo2/project.md${TAB}0${TAB}0"
 
+# --- the host side: run it, apply it ---------------------------------------------------------
+CLAUDE_BOX_SOURCE_ONLY=1 . "$REPO_DIR/claude-box"; set +e
+unset CLAUDE_BOX_SOURCE_ONLY
+resolve_instance "$INST" >/dev/null 2>&1
+TODAY="$(date -u +%Y-%m-%d)"
+jira_cfg() {  # jira_cfg <enabled true|false>
+  python3 - "$INST/instance.config.json" "$1" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+c["jira"] = {"enabled": sys.argv[2] == "true", "site": "versicorp.atlassian.net", "project": "DPT"}
+json.dump(c, open(sys.argv[1], "w"), indent=2)
+PY
+}
+jira_cfg true
+cat > "$SANDBOX/claude" <<'FAKE'
+#!/usr/bin/env bash
+printf '[%s]\n' "$@" > "$SANDBOX/claude.argv"
+cat > "$SANDBOX/claude.stdin"
+cat "$SANDBOX/claude.out" 2>/dev/null
+exit "${FAKE_CLAUDE_EXIT:-0}"
+FAKE
+chmod +x "$SANDBOX/claude"
+export SANDBOX CLAUDE_BOX_HOST_CLAUDE="$SANDBOX/claude"
+canned() { report "$1" > "$SANDBOX/claude.out"; }
+fresh() { rm -rf "$INST/projects" "$SANDBOX/claude.argv" "$SANDBOX/claude.stdin"; }
+notes() { cat "$INST/$1"; }
+
+fresh
+doc projects/demo/project.md "type: Project" "title: Demo" "x-workflow: active" "jira_epic: DPT-10"
+doc projects/demo/tasks/t1.md "type: Task" "title: One" "x-workflow: done" "jira: DPT-1"
+canned '{"issues": [{"key": "DPT-1", "result": "closed"}], "epics": [{"key": "DPT-10", "result": "open", "open": ["DPT-3"]}]}'
+jira_close_done projects 2>/dev/null
+assert_eq "a closed story is recorded on its task" "$(task_field "$INST/projects/demo/tasks/t1.md" jira_closed)" "$TODAY"
+assert_contains "and the run was asked about it" "$(cat "$SANDBOX/claude.stdin" 2>/dev/null)" "DPT-1"
+argv="$(cat "$SANDBOX/claude.argv" 2>/dev/null)"
+assert_contains "the run has no built-in tools" "$argv" $'[--tools]\n[]'
+assert_contains "and only the Jira tools" "$argv" "mcp__claude_ai_Atlassian_Rovo__transitionJiraIssue"
+assert_contains "on Haiku" "$argv" $'[--model]\n[haiku]'
+case "$argv" in *bypassPermissions*) fail "and never bypasses permissions" ;; *) ok "and never bypasses permissions" ;; esac
+assert_eq "an open epic changes nothing" "$(task_field "$INST/projects/demo/project.md" jira_epic_closed)" ""
+
+rm -f "$SANDBOX/claude.argv"
+jira_close_done projects 2>/dev/null
+assert_eq "nothing pending starts nothing" "$(test -e "$SANDBOX/claude.argv" && echo ran || echo none)" "none"
+
+jira_cfg false
+doc projects/demo/tasks/t2.md "type: Task" "title: Two" "x-workflow: done" "jira: DPT-2"
+jira_close_done projects 2>/dev/null
+assert_eq "jira off starts nothing" "$(test -e "$SANDBOX/claude.argv" && echo ran || echo none)" "none"
+jira_cfg true
+
+canned '{"issues": [{"key": "DPT-2", "result": "failed", "reason": "no Done transition"}], "epics": [{"key": "DPT-10", "result": "open", "open": ["DPT-2"]}]}'
+jira_close_done projects 2>/dev/null
+assert_eq "a failed story spends one try" "$(task_field "$INST/projects/demo/tasks/t2.md" jira_close_tries)" "1"
+assert_contains "and says why" "$(notes projects/demo/tasks/t2.md)" "no Done transition"
+set_task_field "$INST/projects/demo/tasks/t2.md" jira_close_tries 2
+jira_close_done projects 2>/dev/null
+assert_eq "the last try is counted" "$(task_field "$INST/projects/demo/tasks/t2.md" jira_close_tries)" "3"
+assert_contains "and asks a human" "$(notes projects/demo/tasks/t2.md)" "close it by hand"
+
+doc projects/demo/tasks/t3.md "type: Task" "title: Three" "x-workflow: done" "jira: DPT-3"
+FAKE_CLAUDE_EXIT=1 jira_close_done projects 2>/dev/null
+rc=$?
+assert_eq "a failed run spends no try" "$rc:$(task_field "$INST/projects/demo/tasks/t3.md" jira_close_tries)" "0:"
+CLAUDE_BOX_HOST_CLAUDE=/nonexistent/claude jira_close_done projects 2>/dev/null
+rc=$?
+assert_eq "nor does a missing Claude" "$rc:$(task_field "$INST/projects/demo/tasks/t3.md" jira_close_tries)" "0:"
+
+# A closed epic finishes every project on it whose tasks are all done or cancelled.
+fresh
+doc projects/demo/project.md "type: Project" "title: Demo" "x-workflow: active" "jira_epic: DPT-10"
+doc projects/demo/tasks/t1.md "type: Task" "title: One" "x-workflow: done" "jira: DPT-1"
+doc projects/demo/tasks/t9.md "type: Task" "title: Nine" "x-workflow: cancelled"
+doc projects/demo2/project.md "type: Project" "title: Demo 2" "x-workflow: active" "jira_epic: DPT-10"
+doc projects/demo2/tasks/a1.md "type: Task" "title: A" "x-workflow: draft"
+canned '{"issues": [{"key": "DPT-1", "result": "closed"}], "epics": [{"key": "DPT-10", "result": "closed", "open": []}]}'
+jira_close_done projects 2>/dev/null
+assert_eq "a closed epic is recorded on every project carrying it" \
+  "$(task_field "$INST/projects/demo/project.md" jira_epic_closed):$(task_field "$INST/projects/demo2/project.md" jira_epic_closed)" "$TODAY:$TODAY"
+assert_eq "a finished project on it is done" "$(task_field "$INST/projects/demo/project.md" x-workflow)" "done"
+assert_contains "and says why" "$(notes projects/demo/project.md)" "epic DPT-10 is Done in Jira"
+assert_eq "an unfinished one keeps its place" "$(task_field "$INST/projects/demo2/project.md" x-workflow)" "active"
+
+# An epic check that failed is retried on the next pass, with no story left to close.
+fresh
+doc projects/demo/project.md "type: Project" "title: Demo" "x-workflow: active" "jira_epic: DPT-10"
+doc projects/demo/tasks/t1.md "type: Task" "title: One" "x-workflow: done" "jira: DPT-1"
+canned '{"issues": [{"key": "DPT-1", "result": "closed"}], "epics": [{"key": "DPT-10", "result": "failed", "open": []}]}'
+jira_close_done projects 2>/dev/null
+assert_eq "a failed epic check spends one try" "$(task_field "$INST/projects/demo/project.md" jira_epic_tries)" "1"
+rm -f "$SANDBOX/claude.stdin"
+canned '{"issues": [], "epics": [{"key": "DPT-10", "result": "closed", "open": []}]}'
+jira_close_done projects 2>/dev/null
+assert_contains "and the next pass asks again" "$(cat "$SANDBOX/claude.stdin" 2>/dev/null)" "DPT-10"
+assert_eq "and records it closed" "$(task_field "$INST/projects/demo/project.md" jira_epic_closed)" "$TODAY"
+
+# Where it runs: every way a task becomes done reaches it.
+H="$REPO_DIR/harness/harness.sh"
+assert_ok "the do loop closes the story when the PR merges" grep -q 'reflect_merged "\$doc"; then jira_close_done' "$H"
+assert_ok "resume closes what is pending" bash -c 'sed -n "/^board_normalise()/,/^}/p" "$1" | grep -q jira_close_done' _ "$H"
+assert_ok "a tick closes what the project-manager finished" bash -c 'sed -n "/^tick_body()/,/^}/p" "$1" | grep -q "jira_close_done projects"' _ "$H"
+
 summary
