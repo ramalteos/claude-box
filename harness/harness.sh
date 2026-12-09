@@ -3437,7 +3437,7 @@ _jira_close_done() {
   # Three failed runs in a row (no login, no network, no readable report) pause it for an hour
   # rather than spending a run every pass.
   local fails=0 since=0 now; now="$(date +%s)"
-  read -r fails since < "$state/run-failures" 2>/dev/null || true
+  [ -f "$state/run-failures" ] && read -r fails since < "$state/run-failures" || true
   case "$fails$since" in (*[!0-9]*) fails=0 since=0 ;; esac
   if [ "${fails:-0}" -ge 3 ] && [ $(( now - ${since:-0} )) -lt 3600 ]; then
     note "Jira: paused for $(( (3600 - (now - since)) / 60 + 1 )) min after $fails failed runs in a row"

@@ -378,4 +378,14 @@ assert_eq "an hour later it runs, and a good run clears the count" \
 assert_ok "the schema lists the host's Jira fields" bash -c 'grep -q "^jira_closed:" "$1" && grep -q "^jira_epic_closed:" "$1"' _ "$REPO_DIR/harness/template/SCHEMA.md"
 assert_ok "the project-manager leaves Done to the host" grep -q "the host closes" "$REPO_DIR/harness/roles/project-manager.md"
 
+# The first pass has no failure record yet, and says nothing about it.
+fresh
+doc projects/demo/tasks/u9.md "type: Task" "title: U9" "x-workflow: done" "jira: DPT-9"
+canned '{"issues": [{"key": "DPT-9", "result": "closed"}], "epics": []}'
+jira_close_done projects 2>"$SANDBOX/jira.err"
+case "$(cat "$SANDBOX/jira.err")" in
+  *"No such file"*) fail "a first pass prints no missing-file error" "$(cat "$SANDBOX/jira.err")" ;;
+  *) ok "a first pass prints no missing-file error" ;;
+esac
+
 summary
