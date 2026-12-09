@@ -21,8 +21,8 @@ panel. Documents are read only through okf.py.
   settings <prefix> <pending-file>          the run's --settings: a PreToolUse hook running
                                             `guard` on every transition
   guard    <pending-file>                   PreToolUse hook: exit 2 (refused) for a transition
-                                            of a key outside the batch, or one that also writes
-                                            fields; 0 otherwise
+                                            of a key outside the batch, or one that writes any
+                                            field but Resolution Done; 0 otherwise
 """
 
 import json
@@ -165,8 +165,9 @@ Rules:
   (`parent = <epic>`) whose status category is not Done, asking only for the status field. If
   there are none, close the epic the same way as a story. If there are some, do not touch it:
   it is "open", and list those keys.
-- Only transitions. Never pass fields or update with a transition. You must never create, edit,
-  comment on, assign or delete anything.
+- Only transitions. Never pass update with a transition. Pass fields only when the transition
+  requires a Resolution, and then exactly {{"resolution": {{"name": "Done"}}}}.
+  You must never create, edit, comment on, assign or delete anything.
 - Do not ask questions; nobody will answer.
 
 End your answer with one fenced json block, exactly this shape:
@@ -264,6 +265,11 @@ def _batch_keys(pending_lines) -> set:
     return {s[2] for s in stories} | set(epics)
 
 
+# A Done-category transition can require a Resolution (DPT's "Closed" does): that one value is
+# the only field a transition here may carry.
+RESOLUTION_DONE = {"resolution": {"name": "Done"}}
+
+
 def guard(pending_lines, event: str) -> tuple[int, str]:
     """The PreToolUse hook on transitions: prompt wording is not enforcement."""
     try:
@@ -273,8 +279,9 @@ def guard(pending_lines, event: str) -> tuple[int, str]:
         return 2, "refused: the hook could not read this call"
     if key not in _batch_keys(pending_lines):
         return 2, f"refused: {key!r} is not one of the issues this run was given"
-    if tool_input.get("fields") or tool_input.get("update"):
-        return 2, "refused: a transition here moves the status only; no fields, no update"
+    fields = tool_input.get("fields")
+    if tool_input.get("update") or (fields and fields != RESOLUTION_DONE):
+        return 2, "refused: a transition here moves the status only; the one field it may set is Resolution Done"
     return 0, ""
 
 

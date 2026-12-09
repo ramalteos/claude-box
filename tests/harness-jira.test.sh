@@ -257,6 +257,20 @@ assert_eq "the guard refuses a key outside the batch" "$(guard "$(call '{"issueI
 assert_eq "and a transition that writes fields too" \
   "$(guard "$(call '{"issueIdOrKey": "DPT-1", "transition": {"id": "31"}, "update": {"comment": [{"add": {"body": "x"}}]}}')")" "2"
 assert_eq "and anything it cannot read" "$(guard 'not json')" "2"
+# A workflow whose Done-category transition needs a Resolution (DPT's "Closed") gets exactly
+# Resolution Done, and no other field rides along.
+assert_eq "the guard lets Resolution Done through" \
+  "$(guard "$(call '{"issueIdOrKey": "DPT-1", "transition": {"id": "12"}, "fields": {"resolution": {"name": "Done"}}}')")" "0"
+assert_eq "but not another resolution" \
+  "$(guard "$(call '{"issueIdOrKey": "DPT-1", "transition": {"id": "12"}, "fields": {"resolution": {"name": "Won'"'"'t Do"}}}')")" "2"
+assert_eq "nor a resolution by id" \
+  "$(guard "$(call '{"issueIdOrKey": "DPT-1", "transition": {"id": "12"}, "fields": {"resolution": {"id": "10000"}}}')")" "2"
+assert_eq "nor another field next to it" \
+  "$(guard "$(call '{"issueIdOrKey": "DPT-1", "transition": {"id": "12"}, "fields": {"resolution": {"name": "Done"}, "assignee": {"id": "x"}}}')")" "2"
+assert_eq "nor an update next to it" \
+  "$(guard "$(call '{"issueIdOrKey": "DPT-1", "transition": {"id": "12"}, "fields": {"resolution": {"name": "Done"}}, "update": {"comment": [{"add": {"body": "x"}}]}}')")" "2"
+assert_contains "the prompt says how to set a required Resolution" \
+  "$(printf 'story\tprojects/demo/tasks/t1.md\tDPT-1\n' | python3 "$J" prompt https://example.atlassian.net)" '{"resolution": {"name": "Done"}}'
 
 # The host side: the guard is wired in, the connector's other tools are left out, and a connector
 # that only offers to sign in is no connector.

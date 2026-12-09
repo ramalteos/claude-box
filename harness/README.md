@@ -536,8 +536,8 @@ since the connector comes with them, so the CLI is first started and stopped at 
 line (about 2 s, no model call) to list your other MCP servers, and the run leaves them out:
 with every server loaded a run cost about $0.31, with only the connector about $0.003. The
 connector's other tools are denied too, and a hook refuses any transition of a key outside the
-pass's batch, or one that also writes fields: the prompt asks for transitions only, the hook
-makes sure. The story moves to a status named Done, or to the one Done-category status when
+pass's batch, or one that writes any field but Resolution Done (which a workflow such as
+DPT's `Closed` requires): the prompt asks for transitions only, the hook makes sure. The story moves to a status named Done, or to the one Done-category status when
 there is exactly one, never to Won't Do, Rejected or the like; anything else fails with the
 transitions it saw. A pass carries at most eight stories (`CLAUDE_BOX_JIRA_BATCH`); the rest
 go next pass. A connector that only offers to sign in counts as missing: sign in again with
