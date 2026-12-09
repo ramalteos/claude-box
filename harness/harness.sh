@@ -3453,9 +3453,11 @@ task_autorebase() {
 }
 
 # Rebase the task's worktree onto origin/<base> and push it with a lease. 0 when pushed; 1 with
-# a note when the worktree is dirty, the rebase conflicts (aborted) or the push is refused.
-task_rebase_push() {  # <task> <repo> <base>
-  local task="$1" repo="$2" base="$3"
+# a note when the worktree is dirty, the rebase conflicts (aborted), the rebased tree is not
+# <expected tree> (when given) or the push is refused. The worktree is the box's, and so is a
+# repo hooks path inside it: the host's rebase runs no hook and no LFS smudge.
+task_rebase_push() {  # <task> <repo> <base> [<expected tree>]
+  local task="$1" repo="$2" base="$3" expected="${4:-}"
   [ -n "$repo" ] && [ -n "$base" ] || return 1
   local repo_dir="$ROOT/${repo##*/}" name wt gd
   name="$(worktree_name "$task")"
@@ -3464,21 +3466,28 @@ task_rebase_push() {  # <task> <repo> <base>
   [ -d "$wt" ] && [ -d "$gd" ] || return 1
 
   local g=(git --git-dir "$gd" --work-tree "$wt")
+  local h=("${g[@]}" -c core.hooksPath=/dev/null)
   if [ -n "$("${g[@]}" status --porcelain 2>/dev/null)" ]; then
     note "    not rebasing $name automatically — the worktree has uncommitted changes"
     return 1
   fi
   ( cd "$repo_dir" && git fetch --quiet origin "$base" 2>/dev/null ) || true
-  if "${g[@]}" rebase --quiet "origin/${base#origin/}" >/dev/null 2>&1; then
+  if GIT_LFS_SKIP_SMUDGE=1 "${h[@]}" rebase --quiet "origin/${base#origin/}" >/dev/null 2>&1; then
+    if [ -n "$expected" ] && [ "$("${g[@]}" rev-parse 'HEAD^{tree}' 2>/dev/null)" != "$expected" ]; then
+      note "    rebasing $name onto origin/${base#origin/} would lose a change made inside a merge commit — left for the next box"
+      return 1
+    fi
     local branch; branch="$("${g[@]}" rev-parse --abbrev-ref HEAD 2>/dev/null)"
-    if ( cd "$wt" && "${g[@]}" push --quiet --force-with-lease origin "HEAD:refs/heads/$branch" >/dev/null 2>&1 ); then
+    # The lease must also include what origin holds: a commit someone else pushed, which a
+    # fetch brought into origin/<branch>, is refused rather than overwritten.
+    if ( cd "$wt" && "${g[@]}" push --quiet --force-with-lease --force-if-includes origin "HEAD:refs/heads/$branch" >/dev/null 2>&1 ); then
       note "    rebased $name onto origin/${base#origin/} and pushed"
       return 0
     fi
     note "    rebased $name locally but the push was refused (someone else pushed) — leaving it to the box"
     return 1
   fi
-  "${g[@]}" rebase --abort >/dev/null 2>&1 || true
+  GIT_LFS_SKIP_SMUDGE=1 "${h[@]}" rebase --abort >/dev/null 2>&1 || true
   note "    $name does not rebase cleanly onto origin/${base#origin/} — a real conflict, for the next box to resolve"
   return 1
 }
@@ -3503,14 +3512,28 @@ task_merge_commits() {  # <task> <repo> [<base>]
 # rebase-only is not optional. 0 when the branch is linear; 1 when it still carries one, which
 # the next box on the task is told about.
 task_linearize() {  # <task> <repo>
-  local task="${1#/}" repo="$2" repo_dir b base
+  local task="${1#/}" repo="$2" repo_dir b base name g old expected
   [ -n "$repo" ] || return 0
   repo_dir="$ROOT/${repo##*/}"
   b="$(git -C "$repo_dir" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)"
-  base="$(task_base_branch "$task" "$repo_dir" "${b##*/}")"
+  base="$(task_base_branch "$task" "$repo_dir" "${b##*/}")"; base="${base#origin/}"
   [ -n "$(task_merge_commits "$task" "$repo" "$base")" ] || return 0
-  note "    $(worktree_name "$task") carries merge commits — rebasing them away onto origin/${base#origin/}"
-  task_rebase_push "$task" "$repo" "${base#origin/}"
+  name="$(worktree_name "$task")"
+  g=(git --git-dir "$repo_dir/.git/worktrees/$name" --work-tree "$ROOT/_wt/$name")
+  note "    $name carries merge commits — rebasing them away onto origin/$base"
+  ( cd "$repo_dir" && git fetch --quiet origin "$base" 2>/dev/null ) || true
+  old="$("${g[@]}" rev-parse HEAD 2>/dev/null)"
+  # What merging gave is what the rebase must give: a fix staged inside a merge commit is
+  # otherwise dropped without a word.
+  if ! expected="$("${g[@]}" merge-tree --write-tree "origin/$base" HEAD 2>/dev/null)"; then
+    note "    $name does not merge cleanly with origin/$base — left for the next box"
+    return 1
+  fi
+  task_rebase_push "$task" "$repo" "$base" "${expected%%$'\n'*}" && return 0
+  # Put the merge commits back, so the next box on the task is told about them.
+  [ "$("${g[@]}" rev-parse HEAD 2>/dev/null)" = "$old" ] \
+    || GIT_LFS_SKIP_SMUDGE=1 "${g[@]}" -c core.hooksPath=/dev/null reset -q --keep "$old" >/dev/null 2>&1 || true
+  return 1
 }
 
 # Conflicts a pairwise check cannot see. A stack is merged as a whole, so a task can merge

@@ -883,6 +883,45 @@ task_linearize projects/lin/tasks/l4.md lin-repo >/dev/null 2>&1
 assert_eq "a worktree with uncommitted changes is not rebased" "$?:$(lg "$WT4" rev-parse HEAD)" "1:$before"
 assert_ok "and its changes stay" test -f "$WT4/wip.txt"
 
+# A fix staged while merging lives only in the merge commit: a plain rebase drops it and exits
+# 0. The rebased tree has to hold what merging gave, or the branch goes back as it was.
+WT5="$(lin_task l5)"; base_moves b5.txt b5
+lg "$WT5" fetch -q origin; lg "$WT5" merge -q --no-ff --no-commit origin/main
+printf 'fixed during the merge\n' > "$WT5/l5.txt"; lg "$WT5" add -A; lg "$WT5" commit -q --no-edit
+before="$(lg "$WT5" rev-parse HEAD)"
+task_linearize projects/lin/tasks/l5.md lin-repo >/dev/null 2>&1
+assert_eq "a change made inside a merge commit is never rebased away" "$?:$(lg "$WT5" rev-parse HEAD)" "1:$before"
+assert_eq "and the work stays" "$(cat "$WT5/l5.txt")" "fixed during the merge"
+
+# Someone else pushed to the task branch and a fetch brought it into origin/<branch>: the lease
+# alone matched it and overwrote it. Refused, the branch goes back to its merge commits, and
+# the next box is told about them.
+WT6="$(lin_task l6)"; L6BR="$(branch_for_task projects/lin/tasks/l6.md)"
+rm -rf "$SANDBOX/lin-other"; git clone -q -b "$L6BR" "$LORIGIN" "$SANDBOX/lin-other"
+lg "$SANDBOX/lin-other" commit -q --allow-empty -m "someone else's"; lg "$SANDBOX/lin-other" push -q origin "$L6BR"
+theirs="$(lg "$SANDBOX/lin-other" rev-parse HEAD)"
+base_moves b6.txt b6
+lg "$WT6" fetch -q origin; lg "$WT6" merge -q --no-ff --no-edit origin/main
+before="$(lg "$WT6" rev-parse HEAD)"
+task_linearize projects/lin/tasks/l6.md lin-repo >/dev/null 2>&1
+assert_eq "a commit someone else pushed is never overwritten" "$?:$(git -C "$LORIGIN" rev-parse "refs/heads/$L6BR")" "1:$theirs"
+assert_eq "and the branch keeps its merge commits for the next box to see" \
+  "$(lg "$WT6" rev-parse HEAD):$(task_merge_commits projects/lin/tasks/l6.md lin-repo | wc -l | tr -d ' ')" "$before:1"
+
+# The worktree is the box's, and so is a repo's own hooks path inside it (husky's .husky/_):
+# the host's rebase runs none of it.
+WT7="$(lin_task l7)"; base_moves b7.txt b7
+mkdir -p "$SANDBOX/lin-hooks"
+for h in post-rewrite post-checkout; do
+  printf '#!/bin/sh\ntouch "%s"\n' "$SANDBOX/lin-hook-ran" > "$SANDBOX/lin-hooks/$h"; chmod +x "$SANDBOX/lin-hooks/$h"
+done
+lg "$WT7" fetch -q origin; lg "$WT7" merge -q --no-ff --no-edit origin/main
+git -C "$LREPO" config core.hooksPath "$SANDBOX/lin-hooks"
+task_linearize projects/lin/tasks/l7.md lin-repo >/dev/null 2>&1
+rc=$?
+git -C "$LREPO" config --unset core.hooksPath
+assert_eq "the host rebases with no repo hook" "$rc:$(test -e "$SANDBOX/lin-hook-ran" && echo ran || echo none)" "0:none"
+
 # The next box hears about a merge commit the host could not rebase away: the implementer is
 # told to rebase it off, qa to request changes for it. Every prompt says rebase, never merge.
 lead="$(merge_commits_section lead-dev projects/lin/tasks/l3.md lin-repo main)"
