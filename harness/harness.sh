@@ -3410,15 +3410,27 @@ jira_close_done() {  # <scope> — a task path or projects[/<p>], relative to th
   for t in $JIRA_TOOLS; do tools="${tools:+$tools,}mcp__${prefix}__$t"; done
   mkdir "$tmp/cwd"
   note "Jira: closing what is done ($(grep -c '' "$tmp/pending") pending)"
-  local rc=0
-  python3 "$HARNESS_DIR/jira_close.py" prompt "$site" < "$tmp/pending" \
-    | python3 "$HARNESS_DIR/jira_close.py" exec "${CLAUDE_BOX_JIRA_TIMEOUT:-300}" "$tmp/cwd" -- \
-        "${CLAUDE_BOX_HOST_CLAUDE:-claude}" -p --model "${CLAUDE_BOX_JIRA_MODEL:-haiku}" \
-        --output-format json --tools "" --allowedTools "$tools" --permission-mode dontAsk \
-        --setting-sources project,local --disable-slash-commands --no-session-persistence \
-        > "$tmp/out" 2>/dev/null || rc=$?
+  # Your settings load (the connector comes with them), so every other MCP server you have would
+  # load too: they are listed first, from the CLI's start-up line, and left out of the run.
+  local bin="${CLAUDE_BOX_HOST_CLAUDE:-claude}" model="${CLAUDE_BOX_JIRA_MODEL:-haiku}" rc=0 others=""
+  local base=(-p --model "$model" --tools "" --permission-mode dontAsk --disable-slash-commands --no-session-persistence)
+  others="$(python3 "$HARNESS_DIR/jira_close.py" others "$prefix" 60 "$tmp/cwd" -- \
+              "$bin" "${base[@]}" --output-format stream-json --verbose 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    local drop=()
+    [ -n "$others" ] && drop=(--disallowedTools "$others")
+    python3 "$HARNESS_DIR/jira_close.py" prompt "$site" < "$tmp/pending" \
+      | python3 "$HARNESS_DIR/jira_close.py" exec "${CLAUDE_BOX_JIRA_TIMEOUT:-300}" "$tmp/cwd" -- \
+          "$bin" "${base[@]}" --output-format json --allowedTools "$tools" ${drop[@]+"${drop[@]}"} \
+          > "$tmp/out" 2>/dev/null || rc=$?
+  fi
   if [ "$rc" -ne 0 ]; then
-    case "$rc" in (124) t="timed out" ;; (127) t="no Claude CLI on the host" ;; (*) t="the host Claude exited $rc" ;; esac
+    case "$rc" in
+      (3)   t="the Atlassian connector ($prefix) is not connected in Claude Code on this Mac" ;;
+      (124) t="timed out" ;;
+      (127) t="no Claude CLI on the host" ;;
+      (*)   t="the host Claude exited $rc" ;;
+    esac
     printf 'run-failed\t%s\n' "$t" > "$tmp/parsed"
   else
     python3 "$HARNESS_DIR/jira_close.py" parse "$tmp/pending" < "$tmp/out" > "$tmp/parsed" 2>/dev/null \

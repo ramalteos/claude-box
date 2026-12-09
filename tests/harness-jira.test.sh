@@ -93,8 +93,17 @@ json.dump(c, open(sys.argv[1], "w"), indent=2)
 PY
 }
 jira_cfg true
+# The fake answers the start-up look (stream-json: one init line naming the tools it loaded)
+# and the real run (the canned report) apart, as the CLI would.
 cat > "$SANDBOX/claude" <<'FAKE'
 #!/usr/bin/env bash
+case " $* " in
+  *" stream-json "*)
+    printf '[%s]\n' "$@" > "$SANDBOX/claude.init.argv"
+    tools="$(cat "$SANDBOX/claude.tools" 2>/dev/null || echo mcp__claude_ai_Atlassian_Rovo__getJiraIssue mcp__datadog-mcp__search mcp__blender__render Bash)"
+    python3 -c 'import json, sys; print(json.dumps({"type": "system", "subtype": "init", "tools": sys.argv[1:]}))' $tools
+    exit 0 ;;
+esac
 printf '[%s]\n' "$@" > "$SANDBOX/claude.argv"
 cat > "$SANDBOX/claude.stdin"
 cat "$SANDBOX/claude.out" 2>/dev/null
@@ -118,6 +127,9 @@ assert_contains "the run has no built-in tools" "$argv" $'[--tools]\n[]'
 assert_contains "and only the Jira tools" "$argv" "mcp__claude_ai_Atlassian_Rovo__transitionJiraIssue"
 assert_contains "on Haiku" "$argv" $'[--model]\n[haiku]'
 case "$argv" in *bypassPermissions*) fail "and never bypasses permissions" ;; *) ok "and never bypasses permissions" ;; esac
+assert_contains "every other MCP server is left out of the run" "$argv" $'[--disallowedTools]\n[mcp__blender,mcp__datadog-mcp]'
+case "$argv" in *--setting-sources*) fail "and your settings load, which is where the connector comes from" ;;
+  *) ok "and your settings load, which is where the connector comes from" ;; esac
 assert_eq "an open epic changes nothing" "$(task_field "$INST/projects/demo/project.md" jira_epic_closed)" ""
 
 rm -f "$SANDBOX/claude.argv"
@@ -146,6 +158,15 @@ assert_eq "a failed run spends no try" "$rc:$(task_field "$INST/projects/demo/ta
 CLAUDE_BOX_HOST_CLAUDE=/nonexistent/claude jira_close_done projects 2>/dev/null
 rc=$?
 assert_eq "nor does a missing Claude" "$rc:$(task_field "$INST/projects/demo/tasks/t3.md" jira_close_tries)" "0:"
+
+# No Atlassian connector in the host's Claude: nothing is asked of a model and no try is spent.
+echo "mcp__datadog-mcp__search Bash" > "$SANDBOX/claude.tools"; rm -f "$SANDBOX/claude.argv"
+jira_close_done projects 2>"$SANDBOX/jira.err"
+rc=$?
+assert_eq "no connector starts no run and spends no try" \
+  "$rc:$(test -e "$SANDBOX/claude.argv" && echo ran || echo none):$(task_field "$INST/projects/demo/tasks/t3.md" jira_close_tries)" "0:none:"
+assert_contains "and says the connector is missing" "$(cat "$SANDBOX/jira.err")" "connector"
+rm -f "$SANDBOX/claude.tools"
 
 # A closed epic finishes every project on it whose tasks are all done or cancelled.
 fresh

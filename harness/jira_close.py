@@ -11,6 +11,9 @@ panel. Documents are read only through okf.py.
   parse    <pending-file>                   issue/epic records (or one run-failed), from the
                                             host Claude's --output-format json stdout on stdin
   projects <instance> <epic>                <project.md>, all-terminal 0|1, epic tries
+  others   <prefix> <secs> <cwd> -- <argv>  the MCP servers to leave out of the run, read from
+                                            the CLI's start-up (init) line before any model
+                                            call; 3 when the connector <prefix> is not there
 """
 
 import json
@@ -18,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import okf  # noqa: E402
@@ -147,6 +151,44 @@ def run(secs: int, cwd: str, argv: list[str]) -> int:
     return proc.returncode
 
 
+def others(prefix: str, secs: int, cwd: str, argv: list[str]) -> tuple[int, str]:
+    """Every MCP server but the connector, from the CLI's init line. Haiku cannot defer tool
+    schemas, so each server left in costs its whole tool list on every turn: with all of yours
+    loaded a run cost $0.31, with only the connector $0.003. The CLI is stopped at its init line,
+    before it asks a model anything."""
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True)
+    except FileNotFoundError:
+        return 127, ""
+    timer = threading.Timer(secs, proc.kill)
+    timer.start()
+    tools = None
+    try:
+        proc.stdin.write("Reply with ok.\n")
+        proc.stdin.close()
+        for line in proc.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init":
+                tools = [t for t in event.get("tools") or [] if isinstance(t, str)]
+                break
+    except OSError:
+        pass
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.wait()
+    if tools is None:
+        return 124, ""
+    servers = sorted({t.split("__")[1] for t in tools if t.startswith("mcp__") and t.count("__") >= 2})
+    if prefix not in servers:
+        return 3, ""
+    return 0, ",".join(f"mcp__{s}" for s in servers if s != prefix)
+
+
 def _report(stdout: str):
     try:
         result = json.loads(stdout).get("result")
@@ -222,6 +264,11 @@ def main(argv: list[str]) -> int:
     elif cmd == "parse" and len(argv) == 3:
         with open(argv[2], encoding="utf-8") as fh:
             lines = parse(fh.readlines(), sys.stdin.read())
+    elif cmd == "others" and len(argv) > 6 and argv[5] == "--":
+        code, servers = others(argv[2], int(argv[3]), argv[4], argv[6:])
+        if servers:
+            print(servers)
+        return code
     elif cmd == "projects" and len(argv) == 4:
         lines = projects(argv[2], argv[3])
     else:

@@ -531,7 +531,10 @@ then record `jira_epic_closed:`, and each one whose tasks are all done or cancel
 `done`. This runs at the start of `harness do --resume`, right after a merge moves a task to
 done, and after the project-manager's tick. It is one `claude -p` run on the host per pass, on
 Haiku, with no built-in tools and only the connector's issue, transition, search and site
-tools. It needs your Claude Code logged in with the Atlassian connector. A story that cannot be
+tools. It needs your Claude Code logged in with the Atlassian connector. Your settings load,
+since the connector comes with them, so the CLI is first started and stopped at its start-up
+line (about 2 s, no model call) to list your other MCP servers, and the run leaves them out:
+with every server loaded a run cost about $0.31, with only the connector about $0.003. A story that cannot be
 closed is retried up to three times (`jira_close_tries:`), then its note asks you to close it
 by hand. A run that fails (no `claude`, a timeout, no readable report) is retried next pass
 without spending a try. The connector's tool prefix is `jira.connector`, default
