@@ -48,8 +48,10 @@ RUN if [ -n "$GH_STACK_REF" ]; then \
 # The download is checked against the release's own checksums file, which catches
 # a truncated or corrupted transfer. That is NOT supply-chain pinning — the
 # release publisher controls both files — so pass GITLEAKS_SHA256 to hard-pin a
-# digest you have verified yourself.
-ARG GITLEAKS_VERSION=8.21.2
+# digest you have verified yourself. The build command passes the newest release as
+# GITLEAKS_VERSION (looked up on the host, so this cached layer rebuilds when one lands); the
+# default here is only for an offline build, and repos' own hooks need 8.25.0 or newer.
+ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=
 RUN set -eux; \
     case "$(dpkg --print-architecture)" in \

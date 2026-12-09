@@ -187,11 +187,27 @@ engine_ssh_args() {
   esac
 }
 
+# The newest gitleaks release ("8.30.1"), or nothing when it cannot be found (offline). A repo's
+# own pre-commit hook can need a newer gitleaks than an old pin, and the Dockerfile layer is
+# cached, so the version is looked up here and passed in: the layer rebuilds exactly when a
+# release lands. CLAUDE_BOX_GITLEAKS_VERSION pins one instead.
+latest_gitleaks() {
+  local v="${CLAUDE_BOX_GITLEAKS_VERSION:-}"
+  [ -n "$v" ] || v="$(curl -fsSLI -o /dev/null -w '%{url_effective}' --max-time 15 \
+                        https://github.com/gitleaks/gitleaks/releases/latest 2>/dev/null || true)"
+  v="${v##*/tag/v}"
+  printf '%s' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' && printf '%s' "$v"
+  return 0
+}
+
 engine_build() {
+  local args=() v
+  v="$(latest_gitleaks)"
+  [ -n "$v" ] && args=(--build-arg "GITLEAKS_VERSION=$v")
   case "$ENGINE" in
-    docker)    docker build -t "$IMAGE" "$SETUP_DIR" ;;
-    container) container build -t "$IMAGE" "$SETUP_DIR" ;;
-    fake)      "$ENGINE_BIN" build -t "$IMAGE" "$SETUP_DIR" ;;
+    docker)    docker build -t "$IMAGE" ${args[@]+"${args[@]}"} "$SETUP_DIR" ;;
+    container) container build -t "$IMAGE" ${args[@]+"${args[@]}"} "$SETUP_DIR" ;;
+    fake)      "$ENGINE_BIN" build -t "$IMAGE" ${args[@]+"${args[@]}"} "$SETUP_DIR" ;;
   esac
 }
 

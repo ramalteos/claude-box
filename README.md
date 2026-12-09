@@ -285,13 +285,17 @@ takes the same flags):
 ```sh
 container build -t claude-box:latest \
   --build-arg DEBIAN_REF=debian@sha256:<digest> \
-  --build-arg GITLEAKS_VERSION=8.21.2 --build-arg GITLEAKS_SHA256=<sha256> \
+  --build-arg GITLEAKS_VERSION=8.30.1 --build-arg GITLEAKS_SHA256=<sha256> \
   --build-arg PNPM_VERSION=10.15.0 --build-arg GH_STACK_REF=<tag> .
 ```
 
 Defaults track moving tags on purpose. The gitleaks download is checked against the
 release's checksums file (a corrupt transfer), which is not supply-chain pinning; that is
 what `GITLEAKS_SHA256` is for. `curl https://vite.plus | bash` stays an unpinned install.
+`./claude-box build` looks up the newest gitleaks release on the host and passes it as
+`GITLEAKS_VERSION`, so the cached gitleaks layer rebuilds when one lands (repos' own hooks
+need 8.25.0 or newer); `CLAUDE_BOX_GITLEAKS_VERSION` pins one, and offline the Dockerfile's
+default stands.
 
 ## Harness
 
